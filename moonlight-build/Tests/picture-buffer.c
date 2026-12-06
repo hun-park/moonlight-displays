@@ -54,13 +54,8 @@ static void test_buffer_ownership(void)
     uint8_t *first = AcquireVideoFrameStorage(1000);
     assert(first);
     memset(first, 0x25, 1000);
-    CMBlockBufferCustomBlockSource source = {
-        .version = kCMBlockBufferCustomBlockSourceVersion,
-        .FreeBlock = ReleaseVideoFrameStorageBlock,
-    };
     CMBlockBufferRef owner = NULL;
-    assert(CMBlockBufferCreateWithMemoryBlock(NULL, first, 1000, kCFAllocatorNull, &source, 0, 1000,
-                                             0, &owner) == 0);
+    assert(CreateVideoFrameBlockBuffer(first, 1000, 0, 1000, &owner) == 0);
     CMBlockBufferRef reference = NULL;
     assert(CMBlockBufferCreateWithBufferReference(NULL, owner, 0, 1000, 0, &reference) == 0);
     CFRelease(owner);

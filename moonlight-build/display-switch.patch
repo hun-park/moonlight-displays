@@ -1871,7 +1871,7 @@ index 0513374b0e1e8431e00c05161a67915cb4f78080..552afce372e58c245b0c9abde15ac945
  
  @end
 diff --git a/Limelight/Stream/VideoDecoderRenderer.m b/Limelight/Stream/VideoDecoderRenderer.m
-index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..f3f8788639897fd1824c3876ccd7dc9111ff5ac4 100644
+index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..c269b18337cdd976d46224c35db5fbaa3af9da7c 100644
 --- a/Limelight/Stream/VideoDecoderRenderer.m
 +++ b/Limelight/Stream/VideoDecoderRenderer.m
 @@ -8,6 +8,8 @@
@@ -1996,7 +1996,7 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..f3f8788639897fd1824c3876ccd7dc91
                  [parameterSetBuffers addObject:[NSData dataWithBytes:&data[startLen] length:length - startLen]];
              }
              
-@@ -510,106 +521,91 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+@@ -510,106 +521,86 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
      }
      
      if (formatDesc == NULL) {
@@ -2034,19 +2034,13 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..f3f8788639897fd1824c3876ccd7dc91
 +    BOOL annexB = (videoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265)) != 0;
 +    BOOL needsNALFixups = annexB && !RewriteSinglePictureNALUnit(storage, (size_t)length, &range);
 +    CMBlockBufferRef sourceBuffer = NULL;
-+    CMBlockBufferCustomBlockSource blockSource = {
-+        .version = kCMBlockBufferCustomBlockSourceVersion,
-+        .FreeBlock = ReleaseVideoFrameStorageBlock,
-+    };
-+    status = CMBlockBufferCreateWithMemoryBlock(NULL, storage, (size_t)length + PicturePrefixHeadroom,
-+                                               kCFAllocatorNull, &blockSource, range.offset, range.length,
-+                                               0, &sourceBuffer);
++    status = CreateVideoFrameBlockBuffer(storage, (size_t)length + PicturePrefixHeadroom,
++                                         range.offset, range.length, &sourceBuffer);
      if (status != noErr) {
          Log(LOG_E, @"CMBlockBufferCreateWithMemoryBlock failed: %d", (int)status);
 -        free(data);
-+        ReleaseVideoFrameStorage(storage);
-         return DR_NEED_IDR;
-     }
+-        return DR_NEED_IDR;
+-    }
 -    
 -    // From now on, CMBlockBuffer owns the data pointer and will free it when it's dereferenced
 -    
@@ -2054,8 +2048,9 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..f3f8788639897fd1824c3876ccd7dc91
 -    if (status != noErr) {
 -        Log(LOG_E, @"CMBlockBufferCreateEmpty failed: %d", (int)status);
 -        CFRelease(dataBlockBuffer);
--        return DR_NEED_IDR;
--    }
++        ReleaseVideoFrameStorage(storage);
+         return DR_NEED_IDR;
+     }
 -    
 -    // H.264 and HEVC formats require NAL prefix fixups from Annex B to length-delimited
 -    if (videoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265)) {
@@ -2165,10 +2160,10 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..f3f8788639897fd1824c3876ccd7dc91
  
 diff --git a/Limelight/Stream/VideoFrameStorage.c b/Limelight/Stream/VideoFrameStorage.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..5c1f45c3d7e9f0de90691889699de2da52843ac6
+index 0000000000000000000000000000000000000000..24721a4037899f7f3b53497b0f889c8c7d16a773
 --- /dev/null
 +++ b/Limelight/Stream/VideoFrameStorage.c
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,99 @@
 +#include "VideoFrameStorage.h"
 +
 +#include <stdbool.h>
@@ -2250,30 +2245,44 @@ index 0000000000000000000000000000000000000000..5c1f45c3d7e9f0de90691889699de2da
 +    free(header);
 +}
 +
-+void ReleaseVideoFrameStorageBlock(void *context, void *storage, size_t capacity)
++static void ReleaseVideoFrameStorageBlock(void *context, void *storage, size_t capacity)
 +{
 +    (void)context;
 +    (void)capacity;
 +    ReleaseVideoFrameStorage(storage);
 +}
++
++OSStatus CreateVideoFrameBlockBuffer(uint8_t *storage, size_t capacity, size_t offset, size_t length,
++                                     CMBlockBufferRef *buffer)
++{
++    CMBlockBufferCustomBlockSource source = {0};
++    source.version = kCMBlockBufferCustomBlockSourceVersion;
++    // Core Media packs this structure. Store the callback at runtime to avoid
++    // an unaligned arm64 pointer relocation in a constant structure.
++    ((volatile CMBlockBufferCustomBlockSource *)&source)->FreeBlock = ReleaseVideoFrameStorageBlock;
++    return CMBlockBufferCreateWithMemoryBlock(NULL, storage, capacity, kCFAllocatorNull, &source,
++                                               offset, length, 0, buffer);
++}
 diff --git a/Limelight/Stream/VideoFrameStorage.h b/Limelight/Stream/VideoFrameStorage.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..1de1937227965593b2bad660227cb65f529035f0
+index 0000000000000000000000000000000000000000..333e1995afa5531a8b0d110ac2aeb3311cdf5826
 --- /dev/null
 +++ b/Limelight/Stream/VideoFrameStorage.h
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,16 @@
 +#ifndef VideoFrameStorage_h
 +#define VideoFrameStorage_h
 +
 +#include <stddef.h>
 +#include <stdint.h>
++#include <CoreMedia/CMBlockBuffer.h>
 +
 +void StartVideoFrameStorage(void);
 +void StopVideoFrameStorage(void);
 +void PurgeVideoFrameStorage(void);
 +uint8_t *AcquireVideoFrameStorage(size_t capacity);
 +void ReleaseVideoFrameStorage(uint8_t *storage);
-+void ReleaseVideoFrameStorageBlock(void *context, void *storage, size_t capacity);
++OSStatus CreateVideoFrameBlockBuffer(uint8_t *storage, size_t capacity, size_t offset, size_t length,
++                                     CMBlockBufferRef *buffer);
 +
 +#endif
 diff --git a/Limelight/ViewControllers/StreamFrameViewController.m b/Limelight/ViewControllers/StreamFrameViewController.m
