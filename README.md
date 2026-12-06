@@ -19,7 +19,7 @@ Open the keyboard icon in the lower-left corner during a stream. Windows hardwar
 
 **경량 오버레이** is the default on iPad. It suspends the floating screen keys, statistics overlay and key diagnostics. The keyboard and display selectors stay available. Toggle it off from the keyboard menu to restore your overlay preferences.
 
-Playback uses a single Core Media buffer for AV1 or for an H.264/HEVC picture with a single NAL unit. Frames with multiple NAL units still use the existing conversion path. The decoder reuses released frame storage in a cache capped at 1008 KiB, cleared on disconnect and memory warnings. Display callbacks keep running during iPad scroll and control tracking.
+Playback uses a single Core Media buffer for AV1 or for an H.264/HEVC picture with a single NAL unit. Frames with multiple NAL units still use the existing conversion path. The decoder reuses released frame storage in a cache capped at 496 KiB, cleared on disconnect and memory warnings. Display callbacks keep running during iPad scroll and control tracking.
 
 Frame statistics are collected only while the statistics overlay is active. Disable the lightweight overlay and enable **Statistics Overlay** to see network loss and average/maximum client frame submission time. The submission time covers client buffer preparation and enqueueing. Hardware decode, display and input latency are separate.
 

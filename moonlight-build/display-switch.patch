@@ -2165,7 +2165,7 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..f3f8788639897fd1824c3876ccd7dc91
  
 diff --git a/Limelight/Stream/VideoFrameStorage.c b/Limelight/Stream/VideoFrameStorage.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..a2e363c3fcb3edb89ca48f12091467200127539c
+index 0000000000000000000000000000000000000000..5c1f45c3d7e9f0de90691889699de2da52843ac6
 --- /dev/null
 +++ b/Limelight/Stream/VideoFrameStorage.c
 @@ -0,0 +1,87 @@
@@ -2175,9 +2175,9 @@ index 0000000000000000000000000000000000000000..a2e363c3fcb3edb89ca48f1209146720
 +#include <stdatomic.h>
 +#include <stdlib.h>
 +
-+// Cache at most one block per bucket (1008 KiB total). Larger frames use
++// Cache at most one block per bucket (496 KiB total). Larger frames use
 +// their exact size, and neither allocation nor release waits on a lock.
-+static const size_t bucketSizes[] = {16 << 10, 32 << 10, 64 << 10, 128 << 10, 256 << 10, 512 << 10};
++static const size_t bucketSizes[] = {16 << 10, 32 << 10, 64 << 10, 128 << 10, 256 << 10};
 +enum { BucketCount = sizeof(bucketSizes) / sizeof(bucketSizes[0]) };
 +
 +typedef union {
@@ -2704,7 +2704,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
  
  - (void)gamepadPresenceChanged {
 diff --git a/Moonlight.xcodeproj/project.pbxproj b/Moonlight.xcodeproj/project.pbxproj
-index e686ec1290fafb10c2acdfb6020ca1a0d88f9006..ca97fff7239f4594eb536962694f12bc35c54589 100644
+index e686ec1290fafb10c2acdfb6020ca1a0d88f9006..dfde631aea83f2cd8c70fa9899343b235e23a2f4 100644
 --- a/Moonlight.xcodeproj/project.pbxproj
 +++ b/Moonlight.xcodeproj/project.pbxproj
 @@ -7,6 +7,11 @@
@@ -2769,3 +2769,19 @@ index e686ec1290fafb10c2acdfb6020ca1a0d88f9006..ca97fff7239f4594eb536962694f12bc
  				FBD3494319FC9C04002D2A60 /* AppAssetManager.m in Sources */,
  				FB6549561A57907E001C8F39 /* DiscoveryWorker.m in Sources */,
  				FB89462A19F646E200339C8A /* ControllerSupport.m in Sources */,
+@@ -1207,6 +1227,7 @@
+ 				CODE_SIGN_IDENTITY = "iPhone Developer";
+ 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
+ 				CURRENT_PROJECT_VERSION = 1;
++				GCC_C_LANGUAGE_STANDARD = gnu11;
+ 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
+ 				GCC_PREFIX_HEADER = "Limelight/Limelight-Prefix.pch";
+ 				HEADER_SEARCH_PATHS = (
+@@ -1257,6 +1278,7 @@
+ 				CODE_SIGN_IDENTITY = "iPhone Developer";
+ 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
+ 				CURRENT_PROJECT_VERSION = 1;
++				GCC_C_LANGUAGE_STANDARD = gnu11;
+ 				GCC_PRECOMPILE_PREFIX_HEADER = YES;
+ 				GCC_PREFIX_HEADER = "Limelight/Limelight-Prefix.pch";
+ 				HEADER_SEARCH_PATHS = (
