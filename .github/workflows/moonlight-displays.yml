@@ -27,8 +27,10 @@ jobs:
           "$RUNNER_TEMP/keyboard-tests"
       - name: Test video sample buffers
         run: |
-          clang -std=c11 -O2 -Wall -Wextra -Werror -framework CoreMedia -framework CoreFoundation \
-            -Imoonlight-ios/Limelight/Stream moonlight-build/Tests/picture-buffer.c -o "$RUNNER_TEMP/picture-buffer-tests"
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -framework CoreMedia -framework CoreFoundation -Imoonlight-ios/Limelight/Stream \
+            moonlight-build/Tests/picture-buffer.c moonlight-ios/Limelight/Stream/VideoFrameStorage.c \
+            -o "$RUNNER_TEMP/picture-buffer-tests"
           "$RUNNER_TEMP/picture-buffer-tests"
       - name: Build unsigned IPA
         env:

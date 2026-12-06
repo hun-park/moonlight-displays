@@ -1533,43 +1533,204 @@ index 0000000000000000000000000000000000000000..ca2a60ff21560f360d39256ae425ffac
 +        return UIMenu(title: "화면 키", children: items)
 +    }
 +}
+diff --git a/Limelight/Stream/Connection.h b/Limelight/Stream/Connection.h
+index dc155419cdfb44be55a1a3bc0fda07050572981d..ee2edc9d48277cddd8e41942b1e156e7001667b4 100644
+--- a/Limelight/Stream/Connection.h
++++ b/Limelight/Stream/Connection.h
+@@ -21,6 +21,9 @@ typedef struct {
+     int framesWithHostProcessingLatency;
+     int maxHostProcessingLatency;
+     int minHostProcessingLatency;
++    CFTimeInterval totalClientSubmitTime;
++    CFTimeInterval maxClientSubmitTime;
++    int submittedFrames;
+ } video_stats_t;
+ 
+ @interface Connection : NSOperation <NSStreamDelegate>
+@@ -29,6 +32,7 @@ typedef struct {
+ -(void) terminate;
+ -(void) main;
+ -(BOOL) getVideoStats:(video_stats_t*)stats;
++-(void) setVideoStatisticsEnabled:(BOOL)enabled;
+ -(NSString*) getActiveCodecName;
+ 
+ @end
 diff --git a/Limelight/Stream/Connection.m b/Limelight/Stream/Connection.m
-index 33361fc1208617aeb529794bf5c78b3ff84e7ea4..9f6beb1fa9ea436704fba6c5ea794ab46efe8436 100644
+index 33361fc1208617aeb529794bf5c78b3ff84e7ea4..f62becae6de3a1b9cae0f89a012c8a76f045be9c 100644
 --- a/Limelight/Stream/Connection.m
 +++ b/Limelight/Stream/Connection.m
-@@ -16,6 +16,7 @@
+@@ -16,6 +16,9 @@
  
  #include "Limelight.h"
  #include "opus_multistream.h"
 +#include "PictureNALUnit.h"
++#include "VideoFrameStorage.h"
++#include <stdatomic.h>
  
  @implementation Connection {
      SERVER_INFORMATION _serverInfo;
-@@ -133,7 +134,10 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
+@@ -37,6 +40,10 @@ static int activeVideoFormat;
+ static video_stats_t currentVideoStats;
+ static video_stats_t lastVideoStats;
+ static NSLock* videoStatsLock;
++// An odd epoch means the overlay is collecting. A changed epoch starts a new window.
++static atomic_uint statisticsRequest;
++static unsigned currentStatisticsEpoch;
++static unsigned lastStatisticsEpoch;
+ 
+ static SDL_AudioDeviceID audioDevice;
+ static OPUS_MULTISTREAM_CONFIGURATION audioConfig;
+@@ -50,26 +57,36 @@ int DrDecoderSetup(int videoFormat, int width, int height, int redrawRate, void*
+     [renderer setupWithVideoFormat:videoFormat width:width height:height frameRate:redrawRate];
+     lastFrameNumber = 0;
+     activeVideoFormat = videoFormat;
++    currentStatisticsEpoch = 0;
+     memset(&currentVideoStats, 0, sizeof(currentVideoStats));
++    [videoStatsLock lock];
+     memset(&lastVideoStats, 0, sizeof(lastVideoStats));
++    lastStatisticsEpoch = 0;
++    [videoStatsLock unlock];
+     return 0;
+ }
+ 
+ void DrStart(void)
  {
-     int offset = 0;
-     int ret;
++    StartVideoFrameStorage();
+     [renderer start];
+ }
+ 
+ void DrStop(void)
+ {
+     [renderer stop];
++    StopVideoFrameStorage();
+ }
+ 
+ -(BOOL) getVideoStats:(video_stats_t*)stats
+ {
++    unsigned epoch = atomic_load_explicit(&statisticsRequest, memory_order_relaxed);
++    if ((epoch & 1u) == 0) {
++        return NO;
++    }
+     // We return lastVideoStats because it is a complete 1 second window
+     [videoStatsLock lock];
+-    if (lastVideoStats.endTime != 0) {
++    if (lastStatisticsEpoch == epoch && lastVideoStats.endTime != 0) {
+         memcpy(stats, &lastVideoStats, sizeof(*stats));
+         [videoStatsLock unlock];
+         return YES;
+@@ -80,6 +97,16 @@ void DrStop(void)
+     return NO;
+ }
+ 
++-(void)setVideoStatisticsEnabled:(BOOL)enabled
++{
++    unsigned current = atomic_load_explicit(&statisticsRequest, memory_order_relaxed);
++    while ((current & 1u) != (enabled ? 1u : 0u) &&
++           !atomic_compare_exchange_weak_explicit(&statisticsRequest, &current, current + 1,
++                                                  memory_order_relaxed, memory_order_relaxed)) {
++        // A later request can win without taking a lock on the render path.
++    }
++}
++
+ -(NSString*) getActiveCodecName
+ {
+     switch (activeVideoFormat)
+@@ -129,16 +156,13 @@ void DrStop(void)
+     }
+ }
+ 
+-int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
++static void UpdateVideoStatistics(PDECODE_UNIT decodeUnit, unsigned epoch, CFTimeInterval started, int status)
+ {
+-    int offset = 0;
+-    int ret;
 -    unsigned char* data = (unsigned char*) malloc(decodeUnit->fullLength);
+-    if (data == NULL) {
+-        // A frame was lost due to OOM condition
+-        return DR_NEED_IDR;
++    if (currentStatisticsEpoch != epoch) {
++        currentStatisticsEpoch = epoch;
++        lastFrameNumber = 0;
++        memset(&currentVideoStats, 0, sizeof(currentVideoStats));
+     }
+-    
+     CFTimeInterval now = CACurrentMediaTime();
+     if (!lastFrameNumber) {
+         currentVideoStats.startTime = now;
+@@ -151,6 +175,7 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
+             
+             [videoStatsLock lock];
+             lastVideoStats = currentVideoStats;
++            lastStatisticsEpoch = epoch;
+             [videoStatsLock unlock];
+             
+             memset(&currentVideoStats, 0, sizeof(currentVideoStats));
+@@ -178,7 +203,30 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
+     
+     currentVideoStats.receivedFrames++;
+     currentVideoStats.totalFrames++;
++    if (status == DR_OK) {
++        CFTimeInterval elapsed = now - started;
++        currentVideoStats.totalClientSubmitTime += elapsed;
++        if (elapsed > currentVideoStats.maxClientSubmitTime) {
++            currentVideoStats.maxClientSubmitTime = elapsed;
++        }
++        currentVideoStats.submittedFrames++;
++    }
++}
+ 
++int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
++{
++    int offset = 0;
++    int ret;
 +    if (decodeUnit->fullLength <= 0) {
 +        return DR_NEED_IDR;
 +    }
-+    unsigned char* data = malloc((size_t)decodeUnit->fullLength + PicturePrefixHeadroom);
-     if (data == NULL) {
-         // A frame was lost due to OOM condition
-         return DR_NEED_IDR;
-@@ -193,7 +197,11 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
++    unsigned epoch = atomic_load_explicit(&statisticsRequest, memory_order_relaxed);
++    CFTimeInterval started = (epoch & 1u) ? CACurrentMediaTime() : 0;
++    unsigned char* data = AcquireVideoFrameStorage((size_t)decodeUnit->fullLength + PicturePrefixHeadroom);
++    if (data == NULL) {
++        // A frame was lost due to OOM condition
++        return DR_NEED_IDR;
++    }
+     PLENTRY entry = decodeUnit->bufferList;
+     while (entry != NULL) {
+         // Submit parameter set NALUs directly since no copy is required by the decoder
+@@ -188,12 +236,16 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
+                                     bufferType:entry->bufferType
+                                      decodeUnit:decodeUnit];
+             if (ret != DR_OK) {
+-                free(data);
++                ReleaseVideoFrameStorage(data);
+                 return ret;
              }
          }
          else {
 -            memcpy(&data[offset], entry->data, entry->length);
 +            if (entry->length < 0 || entry->length > decodeUnit->fullLength - offset) {
-+                free(data);
++                ReleaseVideoFrameStorage(data);
 +                return DR_NEED_IDR;
 +            }
 +            memcpy(data + PicturePrefixHeadroom + offset, entry->data, entry->length);
              offset += entry->length;
          }
  
+@@ -201,10 +253,14 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
+     }
+ 
+     // This function will take our picture data buffer
+-    return [renderer submitDecodeBuffer:data
++    ret = [renderer submitDecodeBuffer:data
+                                  length:offset
+                              bufferType:BUFFER_TYPE_PICDATA
+                              decodeUnit:decodeUnit];
++    if (epoch & 1u) {
++        UpdateVideoStatistics(decodeUnit, epoch, started, ret);
++    }
++    return ret;
+ }
+ 
+ int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, void* context, int flags)
 diff --git a/Limelight/Stream/PictureNALUnit.h b/Limelight/Stream/PictureNALUnit.h
 new file mode 100644
 index 0000000000000000000000000000000000000000..1961aa6cb78f23284fdf45d36126f915fb2d7f3e
@@ -1640,6 +1801,62 @@ index 0000000000000000000000000000000000000000..1961aa6cb78f23284fdf45d36126f915
 +}
 +
 +#endif
+diff --git a/Limelight/Stream/StreamManager.h b/Limelight/Stream/StreamManager.h
+index 277d6fe4329eb64b7fcc1c17371fd2a3a5faae1f..a18ec59b140baa7705ecae2755a82bce441098fe 100644
+--- a/Limelight/Stream/StreamManager.h
++++ b/Limelight/Stream/StreamManager.h
+@@ -16,5 +16,6 @@
+ - (void) stopStream;
+ 
+ - (NSString*) getStatsOverlayText;
++- (void) setVideoStatisticsEnabled:(BOOL)enabled;
+ 
+ @end
+diff --git a/Limelight/Stream/StreamManager.m b/Limelight/Stream/StreamManager.m
+index e776feef02b186311becab61b547b47b12288275..343c35a8324e7f21d4d1b32be6f4590b39ef12b7 100644
+--- a/Limelight/Stream/StreamManager.m
++++ b/Limelight/Stream/StreamManager.m
+@@ -108,9 +108,15 @@
+ 
+ - (void) stopStream
+ {
++    [_connection setVideoStatisticsEnabled:NO];
+     [_connection terminate];
+ }
+ 
++- (void)setVideoStatisticsEnabled:(BOOL)enabled
++{
++    [_connection setVideoStatisticsEnabled:enabled];
++}
++
+ - (BOOL) launchApp:(HttpManager*)hMan receiveSessionUrl:(NSString**)sessionUrl {
+     HttpResponse* launchResp = [[HttpResponse alloc] init];
+     [hMan executeRequestSynchronously:[HttpRequest requestForResponse:launchResp withUrlRequest:[hMan newLaunchOrResumeRequest:@"launch" config:_config]]];
+@@ -178,15 +184,21 @@
+         hostProcessingString = @"";
+     }
+     
++    NSString *clientSubmit = stats.submittedFrames > 0 ?
++        [NSString stringWithFormat:@"\nClient frame submission avg/max: %.2f/%.2f ms",
++         stats.totalClientSubmitTime * 1000.0 / stats.submittedFrames,
++         stats.maxClientSubmitTime * 1000.0] : @"";
+     float interval = stats.endTime - stats.startTime;
+-    return [NSString stringWithFormat:@"Video stream: %dx%d %.2f FPS (Codec: %@)\nFrames dropped by your network connection: %.2f%%\nAverage network latency: %@%@",
++    double networkLoss = stats.totalFrames > 0 ? 100.0 * stats.networkDroppedFrames / stats.totalFrames : 0;
++    return [NSString stringWithFormat:@"Video stream: %dx%d %.2f FPS (Codec: %@)\nFrames dropped by your network connection: %.2f%%\nAverage network latency: %@%@%@",
+             _config.width,
+             _config.height,
+             stats.totalFrames / interval,
+             [_connection getActiveCodecName],
+-            stats.networkDroppedFrames / interval,
++            networkLoss,
+             latencyString,
+-            hostProcessingString];
++            hostProcessingString,
++            clientSubmit];
+ }
+ 
+ @end
 diff --git a/Limelight/Stream/VideoDecoderRenderer.h b/Limelight/Stream/VideoDecoderRenderer.h
 index 0513374b0e1e8431e00c05161a67915cb4f78080..552afce372e58c245b0c9abde15ac9457898dea1 100644
 --- a/Limelight/Stream/VideoDecoderRenderer.h
@@ -1654,18 +1871,19 @@ index 0513374b0e1e8431e00c05161a67915cb4f78080..552afce372e58c245b0c9abde15ac945
  
  @end
 diff --git a/Limelight/Stream/VideoDecoderRenderer.m b/Limelight/Stream/VideoDecoderRenderer.m
-index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8c04ad822 100644
+index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..f3f8788639897fd1824c3876ccd7dc9111ff5ac4 100644
 --- a/Limelight/Stream/VideoDecoderRenderer.m
 +++ b/Limelight/Stream/VideoDecoderRenderer.m
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,8 @@
  
  #import "VideoDecoderRenderer.h"
  #import "StreamView.h"
 +#include "PictureNALUnit.h"
++#include "VideoFrameStorage.h"
  
  #include <libavcodec/avcodec.h>
  #include <libavcodec/cbs.h>
-@@ -108,7 +109,12 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
+@@ -108,7 +110,12 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
      else {
          _displayLink.preferredFramesPerSecond = self->frameRate;
      }
@@ -1678,7 +1896,7 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
  }
  
  // TODO: Refactor this
-@@ -118,24 +124,14 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+@@ -118,24 +125,14 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
  {
      VIDEO_FRAME_HANDLE handle;
      PDECODE_UNIT du;
@@ -1709,7 +1927,7 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
          }
      }
  }
-@@ -148,7 +144,7 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+@@ -148,7 +145,7 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
  #define NALU_START_PREFIX_SIZE 3
  #define NAL_LENGTH_PREFIX_SIZE 4
  
@@ -1718,7 +1936,7 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
  {
      OSStatus status;
      size_t oldOffset = CMBlockBufferGetDataLength(frameBuffer);
-@@ -160,7 +156,7 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+@@ -160,7 +157,7 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
                                              NAL_LENGTH_PREFIX_SIZE, 0);
      if (status != noErr) {
          Log(LOG_E, @"CMBlockBufferAppendMemoryBlock failed: %d", (int)status);
@@ -1727,7 +1945,7 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
      }
      
      // Write the length prefix to the new buffer
-@@ -171,15 +167,16 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+@@ -171,15 +168,16 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
                                             oldOffset, NAL_LENGTH_PREFIX_SIZE);
      if (status != noErr) {
          Log(LOG_E, @"CMBlockBufferReplaceDataBytes failed: %d", (int)status);
@@ -1746,7 +1964,7 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
  }
  
  - (NSData*)getAv1CodecConfigurationBox:(NSData*)frameData  {
-@@ -402,16 +399,29 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+@@ -402,16 +400,29 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
  }
  
  // This function must free data for bufferType == BUFFER_TYPE_PICDATA
@@ -1758,7 +1976,7 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
 +    unsigned char *data = isPicture ? storage + PicturePrefixHeadroom : storage;
 +    if (length <= 0) {
 +        if (isPicture) {
-+            free(storage);
++            ReleaseVideoFrameStorage(storage);
 +        }
 +        [parameterSetBuffers removeAllObjects];
 +        return DR_NEED_IDR;
@@ -1778,14 +1996,14 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
                  [parameterSetBuffers addObject:[NSData dataWithBytes:&data[startLen] length:length - startLen]];
              }
              
-@@ -510,106 +520,86 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+@@ -510,106 +521,91 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
      }
      
      if (formatDesc == NULL) {
 -        // Can't decode if we haven't gotten our parameter sets yet
 -        free(data);
 +        // Can't decode if we haven't gotten our parameter sets yet.
-+        free(storage);
++        ReleaseVideoFrameStorage(storage);
          return DR_NEED_IDR;
      }
 -    
@@ -1800,7 +2018,7 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
 -        
 -        // Request an IDR frame to initialize the new decoder
 -        free(data);
-+        free(storage);
++        ReleaseVideoFrameStorage(storage);
          return DR_NEED_IDR;
      }
 -    
@@ -1816,13 +2034,19 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
 +    BOOL annexB = (videoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265)) != 0;
 +    BOOL needsNALFixups = annexB && !RewriteSinglePictureNALUnit(storage, (size_t)length, &range);
 +    CMBlockBufferRef sourceBuffer = NULL;
++    CMBlockBufferCustomBlockSource blockSource = {
++        .version = kCMBlockBufferCustomBlockSourceVersion,
++        .FreeBlock = ReleaseVideoFrameStorageBlock,
++    };
 +    status = CMBlockBufferCreateWithMemoryBlock(NULL, storage, (size_t)length + PicturePrefixHeadroom,
-+                                               kCFAllocatorDefault, NULL, range.offset, range.length, 0, &sourceBuffer);
++                                               kCFAllocatorNull, &blockSource, range.offset, range.length,
++                                               0, &sourceBuffer);
      if (status != noErr) {
          Log(LOG_E, @"CMBlockBufferCreateWithMemoryBlock failed: %d", (int)status);
 -        free(data);
--        return DR_NEED_IDR;
--    }
++        ReleaseVideoFrameStorage(storage);
+         return DR_NEED_IDR;
+     }
 -    
 -    // From now on, CMBlockBuffer owns the data pointer and will free it when it's dereferenced
 -    
@@ -1830,9 +2054,8 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
 -    if (status != noErr) {
 -        Log(LOG_E, @"CMBlockBufferCreateEmpty failed: %d", (int)status);
 -        CFRelease(dataBlockBuffer);
-+        free(storage);
-         return DR_NEED_IDR;
-     }
+-        return DR_NEED_IDR;
+-    }
 -    
 -    // H.264 and HEVC formats require NAL prefix fixups from Annex B to length-delimited
 -    if (videoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265)) {
@@ -1940,11 +2163,132 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8
      return DR_OK;
  }
  
+diff --git a/Limelight/Stream/VideoFrameStorage.c b/Limelight/Stream/VideoFrameStorage.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..a2e363c3fcb3edb89ca48f12091467200127539c
+--- /dev/null
++++ b/Limelight/Stream/VideoFrameStorage.c
+@@ -0,0 +1,87 @@
++#include "VideoFrameStorage.h"
++
++#include <stdbool.h>
++#include <stdatomic.h>
++#include <stdlib.h>
++
++// Cache at most one block per bucket (1008 KiB total). Larger frames use
++// their exact size, and neither allocation nor release waits on a lock.
++static const size_t bucketSizes[] = {16 << 10, 32 << 10, 64 << 10, 128 << 10, 256 << 10, 512 << 10};
++enum { BucketCount = sizeof(bucketSizes) / sizeof(bucketSizes[0]) };
++
++typedef union {
++    size_t bucket;
++    max_align_t alignment;
++} StorageHeader;
++
++static _Atomic(StorageHeader *) spareBlocks[BucketCount];
++static atomic_bool storageActive;
++
++void StartVideoFrameStorage(void)
++{
++    atomic_store(&storageActive, true);
++}
++
++void PurgeVideoFrameStorage(void)
++{
++    for (size_t bucket = 0; bucket < BucketCount; bucket++) {
++        free(atomic_exchange(&spareBlocks[bucket], NULL));
++    }
++}
++
++void StopVideoFrameStorage(void)
++{
++    atomic_store(&storageActive, false);
++    PurgeVideoFrameStorage();
++}
++
++uint8_t *AcquireVideoFrameStorage(size_t capacity)
++{
++    size_t bucket = 0;
++    while (bucket < BucketCount && capacity > bucketSizes[bucket]) {
++        bucket++;
++    }
++
++    StorageHeader *header = NULL;
++    if (bucket < BucketCount && atomic_load(&storageActive)) {
++        header = atomic_exchange(&spareBlocks[bucket], NULL);
++        capacity = bucketSizes[bucket];
++    } else {
++        bucket = BucketCount;
++    }
++    if (!header) {
++        if (capacity > SIZE_MAX - sizeof(*header)) {
++            return NULL;
++        }
++        header = malloc(sizeof(*header) + capacity);
++        if (!header) {
++            return NULL;
++        }
++        header->bucket = bucket;
++    }
++    return (uint8_t *)(header + 1);
++}
++
++void ReleaseVideoFrameStorage(uint8_t *storage)
++{
++    StorageHeader *header = (StorageHeader *)storage - 1;
++    size_t bucket = header->bucket;
++    StorageHeader *empty = NULL;
++    if (bucket < BucketCount && atomic_load(&storageActive) &&
++        atomic_compare_exchange_strong(&spareBlocks[bucket], &empty, header)) {
++        // A decoder callback may return a buffer as the stream stops. Stop
++        // drains the cache, and this catches returns just after that drain.
++        if (!atomic_load(&storageActive)) {
++            free(atomic_exchange(&spareBlocks[bucket], NULL));
++        }
++        return;
++    }
++    free(header);
++}
++
++void ReleaseVideoFrameStorageBlock(void *context, void *storage, size_t capacity)
++{
++    (void)context;
++    (void)capacity;
++    ReleaseVideoFrameStorage(storage);
++}
+diff --git a/Limelight/Stream/VideoFrameStorage.h b/Limelight/Stream/VideoFrameStorage.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1de1937227965593b2bad660227cb65f529035f0
+--- /dev/null
++++ b/Limelight/Stream/VideoFrameStorage.h
+@@ -0,0 +1,14 @@
++#ifndef VideoFrameStorage_h
++#define VideoFrameStorage_h
++
++#include <stddef.h>
++#include <stdint.h>
++
++void StartVideoFrameStorage(void);
++void StopVideoFrameStorage(void);
++void PurgeVideoFrameStorage(void);
++uint8_t *AcquireVideoFrameStorage(size_t capacity);
++void ReleaseVideoFrameStorage(uint8_t *storage);
++void ReleaseVideoFrameStorageBlock(void *context, void *storage, size_t capacity);
++
++#endif
 diff --git a/Limelight/ViewControllers/StreamFrameViewController.m b/Limelight/ViewControllers/StreamFrameViewController.m
-index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa984b7d201 100644
+index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cce08b412d 100644
 --- a/Limelight/ViewControllers/StreamFrameViewController.m
 +++ b/Limelight/ViewControllers/StreamFrameViewController.m
-@@ -50,6 +50,15 @@
+@@ -12,6 +12,7 @@
+ #import "StreamManager.h"
+ #import "ControllerSupport.h"
+ #import "DataManager.h"
++#include "VideoFrameStorage.h"
+ 
+ #include <sys/socket.h>
+ #include <netinet/in.h>
+@@ -50,6 +51,15 @@
      
  #if !TARGET_OS_TV
      UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
@@ -1960,7 +2304,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
  #endif
  }
  
-@@ -62,6 +71,13 @@
+@@ -62,6 +72,13 @@
  #endif
  }
  
@@ -1974,7 +2318,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
  #if TARGET_OS_TV
  - (void)controllerPauseButtonPressed:(id)sender { }
  - (void)controllerPauseButtonDoublePressed:(id)sender {
-@@ -218,6 +234,11 @@
+@@ -218,6 +235,11 @@
  - (void)willMoveToParentViewController:(UIViewController *)parent {
      // Only cleanup when we're being destroyed
      if (parent == nil) {
@@ -1986,7 +2330,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
          [_controllerSupport cleanup];
          [UIApplication sharedApplication].idleTimerDisabled = NO;
          [_streamMan stopStream];
-@@ -254,14 +275,14 @@
+@@ -254,14 +276,14 @@
  #endif
  
  - (void)updateStatsOverlay {
@@ -2006,7 +2350,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
      if (_overlayView == nil) {
          _overlayView = [[UITextView alloc] init];
  #if !TARGET_OS_TV
-@@ -287,25 +308,21 @@
+@@ -287,25 +309,21 @@
          [self.view addSubview:_overlayView];
      }
      
@@ -2044,7 +2388,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
      // Reset display mode back to default
      [self updatePreferredDisplayMode:NO];
      
-@@ -322,6 +339,7 @@
+@@ -322,6 +340,7 @@
      }
      
  #if !TARGET_OS_TV
@@ -2052,7 +2396,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
      // Terminate the stream if the app is inactive for 60 seconds
      Log(LOG_I, @"Starting inactivity termination timer");
      _inactivityTimer = [NSTimer scheduledTimerWithTimeInterval:60
-@@ -341,6 +359,9 @@
+@@ -341,6 +360,9 @@
  }
  
  - (void)applicationDidBecomeActive:(NSNotification *)notification {
@@ -2062,7 +2406,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
      // Stop the background timer, since we're foregrounded again
      if (_inactivityTimer != nil) {
          Log(LOG_I, @"Stopping inactivity timer after becoming active again");
-@@ -367,6 +388,230 @@
+@@ -367,6 +389,235 @@
      [self returnToMainFrame];
  }
  
@@ -2091,11 +2435,13 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
 +
 +- (void)setStatisticsOverlayActive:(BOOL)active {
 +    if (active && !_statsUpdateTimer) {
++        [_streamMan setVideoStatisticsEnabled:YES];
 +        _statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1 target:self
 +                                                          selector:@selector(updateStatsOverlay)
 +                                                          userInfo:nil repeats:YES];
 +        _statsUpdateTimer.tolerance = 0.15;
 +    } else if (!active && _statsUpdateTimer) {
++        [_streamMan setVideoStatisticsEnabled:NO];
 +        [_statsUpdateTimer invalidate];
 +        _statsUpdateTimer = nil;
 +        [self updateOverlayText:nil];
@@ -2171,6 +2517,9 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
 +    if (_keyboardButton) {
 +        return;
 +    }
++    [NSUserDefaults.standardUserDefaults registerDefaults:@{
++        @"moonlightLeanOverlay": @(UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad)
++    }];
 +    _leanOverlay = [NSUserDefaults.standardUserDefaults boolForKey:@"moonlightLeanOverlay"];
 +    _keyboardButton = [UIButton buttonWithType:UIButtonTypeSystem];
 +    _keyboardButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2293,7 +2642,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
  - (void) connectionStarted {
      Log(LOG_I, @"Connection started");
      dispatch_async(dispatch_get_main_queue(), ^{
-@@ -378,7 +623,12 @@
+@@ -378,20 +629,33 @@
          [self->_streamView showOnScreenControls];
          
          [self->_controllerSupport connectionEstablished];
@@ -2305,9 +2654,10 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
 +        [self updateKeyboardActivity];
 +#else
          if (self->_settings.statsOverlay) {
++            [self->_streamMan setVideoStatisticsEnabled:YES];
              self->_statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f
                                                                         target:self
-@@ -386,12 +636,19 @@
+                                                                      selector:@selector(updateStatsOverlay)
                                                                       userInfo:nil
                                                                        repeats:YES];
          }
@@ -2328,31 +2678,60 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa9
      unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
      unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
      
+@@ -561,12 +825,10 @@
+ - (void)connectionStatusUpdate:(int)status {
+     Log(LOG_W, @"Connection status update: %d", status);
+ 
+-    // The stats overlay takes precedence over these warnings
+-    if (_statsUpdateTimer != nil) {
+-        return;
+-    }
+-    
+     dispatch_async(dispatch_get_main_queue(), ^{
++        if (self->_statsUpdateTimer != nil) {
++            return;
++        }
+         switch (status) {
+             case CONN_STATUS_OKAY:
+                 [self updateOverlayText:nil];
+@@ -628,7 +890,7 @@
+ - (void)didReceiveMemoryWarning
+ {
+     [super didReceiveMemoryWarning];
+-    // Dispose of any resources that can be recreated.
++    PurgeVideoFrameStorage();
+ }
+ 
+ - (void)gamepadPresenceChanged {
 diff --git a/Moonlight.xcodeproj/project.pbxproj b/Moonlight.xcodeproj/project.pbxproj
-index e686ec1290fafb10c2acdfb6020ca1a0d88f9006..cc6871d01cf1ad1c6abd3fe1bcd22d7b34b8be90 100644
+index e686ec1290fafb10c2acdfb6020ca1a0d88f9006..ca97fff7239f4594eb536962694f12bc35c54589 100644
 --- a/Moonlight.xcodeproj/project.pbxproj
 +++ b/Moonlight.xcodeproj/project.pbxproj
-@@ -7,6 +7,9 @@
+@@ -7,6 +7,11 @@
  	objects = {
  
  /* Begin PBXBuildFile section */
++		810F3CBA74B24594AAA00111 /* VideoFrameStorage.c in Sources */ = {isa = PBXBuildFile; fileRef = 810F3CBA74B24594AAA00211 /* VideoFrameStorage.c */; };
++		810F3CBA74B24594AAA00112 /* VideoFrameStorage.c in Sources */ = {isa = PBXBuildFile; fileRef = 810F3CBA74B24594AAA00211 /* VideoFrameStorage.c */; };
 +		810F3CBA74B24594AAA00101 /* WindowsHardwareKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 810F3CBA74B24594AAA00201 /* WindowsHardwareKeyboard.swift */; };
 +		810F3CBA74B24594AAA00102 /* WindowsKeyboardState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 810F3CBA74B24594AAA00202 /* WindowsKeyboardState.swift */; };
 +		810F3CBA74B24594AAA00103 /* WindowsQuickKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 810F3CBA74B24594AAA00203 /* WindowsQuickKeys.swift */; };
  		693B3A9B218638CD00982F7B /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 693B3A9A218638CD00982F7B /* Settings.bundle */; };
  		98181BE92791277400E43572 /* libSDL2.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98181BE82791275D00E43572 /* libSDL2.a */; };
  		98181BEB2791278F00E43572 /* libSDL2.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98181BEA2791278300E43572 /* libSDL2.a */; };
-@@ -170,6 +173,9 @@
+@@ -170,6 +175,11 @@
  /* End PBXContainerItemProxy section */
  
  /* Begin PBXFileReference section */
++		810F3CBA74B24594AAA00211 /* VideoFrameStorage.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = VideoFrameStorage.c; sourceTree = "<group>"; };
++		810F3CBA74B24594AAA00212 /* VideoFrameStorage.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VideoFrameStorage.h; sourceTree = "<group>"; };
 +		810F3CBA74B24594AAA00201 /* WindowsHardwareKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowsHardwareKeyboard.swift; sourceTree = "<group>"; };
 +		810F3CBA74B24594AAA00202 /* WindowsKeyboardState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowsKeyboardState.swift; sourceTree = "<group>"; };
 +		810F3CBA74B24594AAA00203 /* WindowsQuickKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowsQuickKeys.swift; sourceTree = "<group>"; };
  		566E9D2B2770B23A00EF7BFE /* Moonlight v1.7.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "Moonlight v1.7.xcdatamodel"; sourceTree = "<group>"; };
  		693B3A9A218638CD00982F7B /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.plug-in"; path = Settings.bundle; sourceTree = "<group>"; };
  		9803CCAB254F9EAF00EE185E /* ConnectionCallbacks.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ConnectionCallbacks.h; sourceTree = "<group>"; };
-@@ -508,6 +514,9 @@
+@@ -508,6 +518,9 @@
  				FB4678EB1A50C40900377732 /* OnScreenControls.h */,
  				FB4678EC1A50C40900377732 /* OnScreenControls.m */,
  				FB1A674B2131E65900507771 /* KeyboardSupport.h */,
@@ -2362,10 +2741,28 @@ index e686ec1290fafb10c2acdfb6020ca1a0d88f9006..cc6871d01cf1ad1c6abd3fe1bcd22d7b
  				FB1A674C2131E65900507771 /* KeyboardSupport.m */,
  				9897B6A0221260EF00966419 /* Controller.m */,
  				9897B6A32212610800966419 /* Controller.h */,
-@@ -925,6 +934,9 @@
+@@ -542,6 +555,8 @@
+ 		FB89461519F646E200339C8A /* Stream */ = {
+ 			isa = PBXGroup;
+ 			children = (
++				810F3CBA74B24594AAA00211 /* VideoFrameStorage.c */,
++				810F3CBA74B24594AAA00212 /* VideoFrameStorage.h */,
+ 				FB89461619F646E200339C8A /* Connection.h */,
+ 				FB89461719F646E200339C8A /* Connection.m */,
+ 				FB89461819F646E200339C8A /* StreamConfiguration.h */,
+@@ -849,6 +864,7 @@
+ 				FB1A67D52132460400507771 /* ControllerSupport.m in Sources */,
+ 				FB1A67D82132460400507771 /* StreamView.m in Sources */,
+ 				9896219A23D56E8100211983 /* X1Kit.swift in Sources */,
++				810F3CBA74B24594AAA00112 /* VideoFrameStorage.c in Sources */,
+ 				FB1A67DA2132460400507771 /* OnScreenControls.m in Sources */,
+ 				FB1A67DC2132460400507771 /* KeyboardSupport.m in Sources */,
+ 				FB1A67CD213245F800507771 /* DataManager.m in Sources */,
+@@ -925,6 +941,10 @@
  				FB4678ED1A50C40900377732 /* OnScreenControls.m in Sources */,
  				FB290D0019B2C406004C83CF /* main.m in Sources */,
  				9896219723D15C7000211983 /* X1Kit.swift in Sources */,
++				810F3CBA74B24594AAA00111 /* VideoFrameStorage.c in Sources */,
 +				810F3CBA74B24594AAA00101 /* WindowsHardwareKeyboard.swift in Sources */,
 +				810F3CBA74B24594AAA00102 /* WindowsKeyboardState.swift in Sources */,
 +				810F3CBA74B24594AAA00103 /* WindowsQuickKeys.swift in Sources */,

@@ -2,7 +2,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
 #include "PictureNALUnit.h"
+#include "VideoFrameStorage.h"
 
 static unsigned int checks;
 
@@ -46,6 +48,72 @@ static void expect_fallback(const uint8_t *picture, size_t length)
     checks++;
 }
 
+static void test_buffer_ownership(void)
+{
+    StartVideoFrameStorage();
+    uint8_t *first = AcquireVideoFrameStorage(1000);
+    assert(first);
+    memset(first, 0x25, 1000);
+    CMBlockBufferCustomBlockSource source = {
+        .version = kCMBlockBufferCustomBlockSourceVersion,
+        .FreeBlock = ReleaseVideoFrameStorageBlock,
+    };
+    CMBlockBufferRef owner = NULL;
+    assert(CMBlockBufferCreateWithMemoryBlock(NULL, first, 1000, kCFAllocatorNull, &source, 0, 1000,
+                                             0, &owner) == 0);
+    CMBlockBufferRef reference = NULL;
+    assert(CMBlockBufferCreateWithBufferReference(NULL, owner, 0, 1000, 0, &reference) == 0);
+    CFRelease(owner);
+    uint8_t *second = AcquireVideoFrameStorage(1000);
+    assert(second && second != first);
+    uint8_t bytes[1000];
+    assert(CMBlockBufferCopyDataBytes(reference, 0, sizeof(bytes), bytes) == 0);
+    assert(bytes[0] == 0x25 && bytes[999] == 0x25);
+    CFRelease(reference);
+    uint8_t *reused = AcquireVideoFrameStorage(1500);
+    assert(reused == first);
+    ReleaseVideoFrameStorage(second);
+    ReleaseVideoFrameStorage(reused);
+    StopVideoFrameStorage();
+    checks++;
+}
+
+static void *exercise_storage(void *context)
+{
+    (void)context;
+    for (size_t i = 0; i < 1000; i++) {
+        size_t length = (i % 4 + 1) * 20000;
+        uint8_t *storage = AcquireVideoFrameStorage(length);
+        assert(storage);
+        // The last byte catches rounding and bucket reuse errors under ASan.
+        storage[length - 1] = (uint8_t)i;
+        assert(storage[length - 1] == (uint8_t)i);
+        ReleaseVideoFrameStorage(storage);
+    }
+    return NULL;
+}
+
+static void test_cache_lifecycle(void)
+{
+    pthread_t workers[4];
+    StartVideoFrameStorage();
+    for (size_t i = 0; i < 4; i++) {
+        assert(pthread_create(&workers[i], NULL, exercise_storage, NULL) == 0);
+    }
+    for (int i = 0; i < 500; i++) {
+        PurgeVideoFrameStorage();
+    }
+    StopVideoFrameStorage();
+    for (size_t i = 0; i < 4; i++) {
+        assert(pthread_join(workers[i], NULL) == 0);
+    }
+    uint8_t *largeBlock = AcquireVideoFrameStorage(2 << 20);
+    assert(largeBlock);
+    ReleaseVideoFrameStorage(largeBlock);
+    StopVideoFrameStorage();
+    checks++;
+}
+
 int main(void)
 {
     const uint8_t shortPrefix[] = {0, 0, 1, 0x65, 0xA0};
@@ -76,6 +144,8 @@ int main(void)
     expect_fallback(malformed, sizeof(malformed));
     expect_fallback(av1, sizeof(av1));
     expect_fallback(malformed, 0);
+    test_buffer_ownership();
+    test_cache_lifecycle();
     printf("Passed %u video buffer checks\n", checks);
     return 0;
 }
