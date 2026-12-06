@@ -796,10 +796,10 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..4f62df4d7ebd9ab97cf98019fbc7fdff
      NSMutableArray<UIKeyCommand *> * commands = [NSMutableArray<UIKeyCommand *> array];
 diff --git a/Limelight/Input/WindowsHardwareKeyboard.swift b/Limelight/Input/WindowsHardwareKeyboard.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4d13925f6c9460b5388f070a47f72bb23115d97b
+index 0000000000000000000000000000000000000000..02a0b3cf245403dc0cff464deec05e8488152479
 --- /dev/null
 +++ b/Limelight/Input/WindowsHardwareKeyboard.swift
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,301 @@
 +import GameController
 +import UIKit
 +
@@ -827,6 +827,7 @@ index 0000000000000000000000000000000000000000..4d13925f6c9460b5388f070a47f72bb2
 +    private var outgoingCount = 0
 +    private var lastUsage: UInt32?
 +    private var lastPacket: HardwareKeyPacket?
++    @objc private(set) var diagnosticRevision: UInt64 = 0
 +    @objc var nextDisplay: (() -> Void)?
 +
 +    @objc(initWithSender:)
@@ -916,11 +917,13 @@ index 0000000000000000000000000000000000000000..4d13925f6c9460b5388f070a47f72bb2
 +            }
 +            outgoingCount += 1
 +            lastPacket = .init(code: code, pressed: packet.pressed)
++            diagnosticRevision &+= 1
 +        }
 +        if languageTap {
 +            for pressed in [true, false] where send(230, pressed) {
 +                outgoingCount += 1
 +                lastPacket = .init(code: 230, pressed: pressed)
++                diagnosticRevision &+= 1
 +            }
 +        }
 +    }
@@ -962,6 +965,7 @@ index 0000000000000000000000000000000000000000..4d13925f6c9460b5388f070a47f72bb2
 +        guard active, routesHardware, let code = mapped(raw) else { return }
 +        sourceCount[source, default: 0] += 1
 +        lastUsage = raw
++        diagnosticRevision &+= 1
 +        guard mux.accept(code: code, pressed: pressed, source: source, at: now) else { return }
 +        if raw == 41, code == 226 { compatibilityOptionHeld = pressed }
 +        if code == 226, !pressed { compatibilityOptionHeld = false }
@@ -1070,8 +1074,8 @@ index 0000000000000000000000000000000000000000..4d13925f6c9460b5388f070a47f72bb2
 +        nextDisplay()
 +    }
 +
-+    @objc(settingsMenuWithRefresh:diagnostics:)
-+    func settingsMenu(refresh: @escaping () -> Void, diagnostics: @escaping () -> Void) -> UIMenu {
++    @objc(settingsMenuWithRefresh:diagnosticsEnabled:diagnostics:)
++    func settingsMenu(refresh: @escaping () -> Void, diagnosticsEnabled: Bool, diagnostics: @escaping () -> Void) -> UIMenu {
 +        func toggle(_ key: Preference, _ title: String, available: Bool = true) -> UIAction {
 +            UIAction(title: title, attributes: available ? [] : .disabled, state: enabled(key) ? .on : .off) { [weak self] _ in
 +                guard let self else { return }
@@ -1087,7 +1091,7 @@ index 0000000000000000000000000000000000000000..4d13925f6c9460b5388f070a47f72bb2
 +            toggle(.controlSpace, "Control+Space → 한/영", available: windows),
 +            toggle(.escapeAlt, "HID 41 (물리 Esc) → Alt", available: windows),
 +            toggle(.optionWin, "Option → Win", available: !windows),
-+            UIAction(title: "키 입력 진단") { _ in diagnostics() }
++            UIAction(title: "키 입력 진단", attributes: diagnosticsEnabled ? [] : .disabled) { _ in diagnostics() }
 +        ])
 +    }
 +
@@ -1243,10 +1247,10 @@ index 0000000000000000000000000000000000000000..159ba0f941153f93c3c7af0c8835c721
 +}
 diff --git a/Limelight/Input/WindowsQuickKeys.swift b/Limelight/Input/WindowsQuickKeys.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b6670f44b49e408abef115b1a15700a34b164dd4
+index 0000000000000000000000000000000000000000..ca2a60ff21560f360d39256ae425ffacb6019df4
 --- /dev/null
 +++ b/Limelight/Input/WindowsQuickKeys.swift
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,282 @@
 +import UIKit
 +
 +@objc final class WindowsQuickKeys: NSObject {
@@ -1284,6 +1288,7 @@ index 0000000000000000000000000000000000000000..b6670f44b49e408abef115b1a15700a3
 +    private var active = false
 +    private var editing = false
 +    private var landscape = false
++    private var lastLayoutFrame: CGRect?
 +    private var visible: Bool { defaults.bool(forKey: "showWindowsQuickKeys") }
 +    private var desktop: Bool { defaults.bool(forKey: "desktopWindowsQuickKeys") }
 +    private var haptics: Bool { defaults.bool(forKey: "windowsQuickKeyHaptics") }
@@ -1308,6 +1313,7 @@ index 0000000000000000000000000000000000000000..b6670f44b49e408abef115b1a15700a3
 +    }
 +
 +    @objc func setActive(_ value: Bool) {
++        guard active != value else { return }
 +        releaseKeys()
 +        active = value
 +        if !active { editing = false }
@@ -1335,14 +1341,21 @@ index 0000000000000000000000000000000000000000..b6670f44b49e408abef115b1a15700a3
 +    }
 +
 +    @objc func layout() {
++        layout(force: false)
++    }
++
++    private func layout(force: Bool) {
 +        guard let view else { return }
 +        let isLandscape = view.bounds.width > view.bounds.height
-+        if landscape != isLandscape {
++        let orientationChanged = landscape != isLandscape
++        if orientationChanged {
 +            releaseKeys()
 +            landscape = isLandscape
 +        }
 +        let frame = availableFrame
-+        guard frame.width > 0, frame.height > 0 else { return }
++        guard !buttons.isEmpty, frame.width > 0, frame.height > 0,
++              force || orientationChanged || lastLayoutFrame != frame else { return }
++        lastLayoutFrame = frame
 +        for (index, button) in buttons.enumerated() {
 +            let position = placement(for: index, usage: UInt32(button.tag))
 +            let width = min(position.size, frame.width)
@@ -1388,7 +1401,7 @@ index 0000000000000000000000000000000000000000..b6670f44b49e408abef115b1a15700a3
 +            view.addSubview(button)
 +            buttons.append(button)
 +        }
-+        layout()
++        layout(force: true)
 +    }
 +
 +    @objc private func keyDown(_ button: UIButton) {
@@ -1427,7 +1440,7 @@ index 0000000000000000000000000000000000000000..b6670f44b49e408abef115b1a15700a3
 +        }
 +        if landscape { profile.landscape[usage] = position }
 +        else { profile.portrait[usage] = position }
-+        layout()
++        layout(force: true)
 +        if gesture.state != .changed { saveProfile() }
 +    }
 +
@@ -1453,7 +1466,7 @@ index 0000000000000000000000000000000000000000..b6670f44b49e408abef115b1a15700a3
 +        var position = placement(for: index, usage: usage)
 +        change(&position)
 +        save(position, for: usage)
-+        layout()
++        layout(force: true)
 +    }
 +
 +    private func editMenu(for usage: UInt32) -> UIMenu {
@@ -1514,17 +1527,424 @@ index 0000000000000000000000000000000000000000..b6670f44b49e408abef115b1a15700a3
 +                if self.landscape { self.profile.landscape.removeAll() }
 +                else { self.profile.portrait.removeAll() }
 +                self.saveProfile()
-+                self.layout()
++                self.layout(force: true)
 +            })
 +        }
 +        return UIMenu(title: "화면 키", children: items)
 +    }
 +}
+diff --git a/Limelight/Stream/Connection.m b/Limelight/Stream/Connection.m
+index 33361fc1208617aeb529794bf5c78b3ff84e7ea4..9f6beb1fa9ea436704fba6c5ea794ab46efe8436 100644
+--- a/Limelight/Stream/Connection.m
++++ b/Limelight/Stream/Connection.m
+@@ -16,6 +16,7 @@
+ 
+ #include "Limelight.h"
+ #include "opus_multistream.h"
++#include "PictureNALUnit.h"
+ 
+ @implementation Connection {
+     SERVER_INFORMATION _serverInfo;
+@@ -133,7 +134,10 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
+ {
+     int offset = 0;
+     int ret;
+-    unsigned char* data = (unsigned char*) malloc(decodeUnit->fullLength);
++    if (decodeUnit->fullLength <= 0) {
++        return DR_NEED_IDR;
++    }
++    unsigned char* data = malloc((size_t)decodeUnit->fullLength + PicturePrefixHeadroom);
+     if (data == NULL) {
+         // A frame was lost due to OOM condition
+         return DR_NEED_IDR;
+@@ -193,7 +197,11 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
+             }
+         }
+         else {
+-            memcpy(&data[offset], entry->data, entry->length);
++            if (entry->length < 0 || entry->length > decodeUnit->fullLength - offset) {
++                free(data);
++                return DR_NEED_IDR;
++            }
++            memcpy(data + PicturePrefixHeadroom + offset, entry->data, entry->length);
+             offset += entry->length;
+         }
+ 
+diff --git a/Limelight/Stream/PictureNALUnit.h b/Limelight/Stream/PictureNALUnit.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1961aa6cb78f23284fdf45d36126f915fb2d7f3e
+--- /dev/null
++++ b/Limelight/Stream/PictureNALUnit.h
+@@ -0,0 +1,64 @@
++#ifndef PictureNALUnit_h
++#define PictureNALUnit_h
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++// Reserve one byte so a three-byte Annex B prefix can grow without moving the picture.
++enum { PicturePrefixHeadroom = 1 };
++
++typedef struct {
++    size_t offset;
++    size_t length;
++} PictureBufferRange;
++
++// Leave the input untouched for the normal parser when there are multiple NALUs.
++static inline bool RewriteSinglePictureNALUnit(uint8_t *storage, size_t pictureLength, PictureBufferRange *range)
++{
++    if (pictureLength < 4 || pictureLength > UINT32_MAX) {
++        return false;
++    }
++
++    const uint8_t *picture = storage + PicturePrefixHeadroom;
++    if (picture[0] != 0 || picture[1] != 0) {
++        return false;
++    }
++    size_t prefixLength;
++    if (picture[2] == 1) {
++        prefixLength = 3;
++    } else if (picture[2] == 0 && picture[3] == 1) {
++        prefixLength = 4;
++    } else {
++        return false;
++    }
++    if (pictureLength == prefixLength) {
++        return false;
++    }
++
++    // Look for the 0x01 terminator so memchr can skip unrelated bytes in bulk.
++    const uint8_t *end = picture + pictureLength;
++    const uint8_t *search = picture + prefixLength;
++    while (search < end) {
++        const uint8_t *one = memchr(search, 1, (size_t)(end - search));
++        if (!one) {
++            break;
++        }
++        if (one - picture >= (ptrdiff_t)prefixLength + 2 && one[-1] == 0 && one[-2] == 0) {
++            return false;
++        }
++        search = one + 1;
++    }
++
++    size_t offset = PicturePrefixHeadroom + prefixLength - 4;
++    uint32_t payloadLength = (uint32_t)(pictureLength - prefixLength);
++    storage[offset] = (uint8_t)(payloadLength >> 24);
++    storage[offset + 1] = (uint8_t)(payloadLength >> 16);
++    storage[offset + 2] = (uint8_t)(payloadLength >> 8);
++    storage[offset + 3] = (uint8_t)payloadLength;
++    *range = (PictureBufferRange){offset, (size_t)payloadLength + 4};
++    return true;
++}
++
++#endif
+diff --git a/Limelight/Stream/VideoDecoderRenderer.h b/Limelight/Stream/VideoDecoderRenderer.h
+index 0513374b0e1e8431e00c05161a67915cb4f78080..552afce372e58c245b0c9abde15ac9457898dea1 100644
+--- a/Limelight/Stream/VideoDecoderRenderer.h
++++ b/Limelight/Stream/VideoDecoderRenderer.h
+@@ -21,6 +21,7 @@
+ - (void)stop;
+ - (void)setHdrMode:(BOOL)enabled;
+ 
+-- (int)submitDecodeBuffer:(unsigned char *)data length:(int)length bufferType:(int)bufferType decodeUnit:(PDECODE_UNIT)du;
++// Picture buffers own one byte of prefix headroom. Parameter sets are borrowed.
++- (int)submitDecodeBuffer:(unsigned char *)storage length:(int)length bufferType:(int)bufferType decodeUnit:(PDECODE_UNIT)du;
+ 
+ @end
+diff --git a/Limelight/Stream/VideoDecoderRenderer.m b/Limelight/Stream/VideoDecoderRenderer.m
+index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..6958d6cb850138dcb888c0e6166079d8c04ad822 100644
+--- a/Limelight/Stream/VideoDecoderRenderer.m
++++ b/Limelight/Stream/VideoDecoderRenderer.m
+@@ -8,6 +8,7 @@
+ 
+ #import "VideoDecoderRenderer.h"
+ #import "StreamView.h"
++#include "PictureNALUnit.h"
+ 
+ #include <libavcodec/avcodec.h>
+ #include <libavcodec/cbs.h>
+@@ -108,7 +109,12 @@ extern int ff_isom_write_av1c(AVIOContext *pb, const uint8_t *buf, int size,
+     else {
+         _displayLink.preferredFramesPerSecond = self->frameRate;
+     }
++    #if TARGET_OS_TV
+     [_displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSDefaultRunLoopMode];
++#else
++    // Keep delivering frames during scroll and control tracking.
++    [_displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
++#endif
+ }
+ 
+ // TODO: Refactor this
+@@ -118,24 +124,14 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+ {
+     VIDEO_FRAME_HANDLE handle;
+     PDECODE_UNIT du;
+-    
++
++    // Keep one pending frame in Smoothest Video only when the display can keep up.
++    CFTimeInterval interval = sender.targetTimestamp - sender.timestamp;
++    BOOL shouldPace = framePacing && interval > 0 && interval * frameRate * 0.9 <= 1.0;
+     while (LiPollNextVideoFrame(&handle, &du)) {
+         LiCompleteVideoFrame(handle, DrSubmitDecodeUnit(du));
+-        
+-        if (framePacing) {
+-            // Calculate the actual display refresh rate
+-            double displayRefreshRate = 1 / (_displayLink.targetTimestamp - _displayLink.timestamp);
+-            
+-            // Only pace frames if the display refresh rate is >= 90% of our stream frame rate.
+-            // Battery saver, accessibility settings, or device thermals can cause the actual
+-            // refresh rate of the display to drop below the physical maximum.
+-            if (displayRefreshRate >= frameRate * 0.9f) {
+-                // Keep one pending frame to smooth out gaps due to
+-                // network jitter at the cost of 1 frame of latency
+-                if (LiGetPendingVideoFrames() == 1) {
+-                    break;
+-                }
+-            }
++        if (shouldPace && LiGetPendingVideoFrames() == 1) {
++            break;
+         }
+     }
+ }
+@@ -148,7 +144,7 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+ #define NALU_START_PREFIX_SIZE 3
+ #define NAL_LENGTH_PREFIX_SIZE 4
+ 
+-- (void)updateAnnexBBufferForRange:(CMBlockBufferRef)frameBuffer dataBlock:(CMBlockBufferRef)dataBuffer offset:(int)offset length:(int)nalLength
++- (OSStatus)updateAnnexBBufferForRange:(CMBlockBufferRef)frameBuffer dataBlock:(CMBlockBufferRef)dataBuffer offset:(int)offset length:(int)nalLength
+ {
+     OSStatus status;
+     size_t oldOffset = CMBlockBufferGetDataLength(frameBuffer);
+@@ -160,7 +156,7 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+                                             NAL_LENGTH_PREFIX_SIZE, 0);
+     if (status != noErr) {
+         Log(LOG_E, @"CMBlockBufferAppendMemoryBlock failed: %d", (int)status);
+-        return;
++        return status;
+     }
+     
+     // Write the length prefix to the new buffer
+@@ -171,15 +167,16 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+                                            oldOffset, NAL_LENGTH_PREFIX_SIZE);
+     if (status != noErr) {
+         Log(LOG_E, @"CMBlockBufferReplaceDataBytes failed: %d", (int)status);
+-        return;
++        return status;
+     }
+     
+     // Attach the data buffer to the frame buffer by reference
+     status = CMBlockBufferAppendBufferReference(frameBuffer, dataBuffer, offset + NALU_START_PREFIX_SIZE, dataLength, 0);
+     if (status != noErr) {
+         Log(LOG_E, @"CMBlockBufferAppendBufferReference failed: %d", (int)status);
+-        return;
++        return status;
+     }
++    return noErr;
+ }
+ 
+ - (NSData*)getAv1CodecConfigurationBox:(NSData*)frameData  {
+@@ -402,16 +399,29 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+ }
+ 
+ // This function must free data for bufferType == BUFFER_TYPE_PICDATA
+-- (int)submitDecodeBuffer:(unsigned char *)data length:(int)length bufferType:(int)bufferType decodeUnit:(PDECODE_UNIT)du
++- (int)submitDecodeBuffer:(unsigned char *)storage length:(int)length bufferType:(int)bufferType decodeUnit:(PDECODE_UNIT)du
+ {
+     OSStatus status;
++    BOOL isPicture = bufferType == BUFFER_TYPE_PICDATA;
++    unsigned char *data = isPicture ? storage + PicturePrefixHeadroom : storage;
++    if (length <= 0) {
++        if (isPicture) {
++            free(storage);
++        }
++        [parameterSetBuffers removeAllObjects];
++        return DR_NEED_IDR;
++    }
+     
+     // Construct a new format description object each time we receive an IDR frame
+     if (du->frameType == FRAME_TYPE_IDR) {
+         if (bufferType != BUFFER_TYPE_PICDATA) {
+             if (bufferType == BUFFER_TYPE_VPS || bufferType == BUFFER_TYPE_SPS || bufferType == BUFFER_TYPE_PPS) {
+                 // Add new parameter set into the parameter set array
+-                int startLen = data[2] == 0x01 ? 3 : 4;
++                int startLen = length >= 3 && data[2] == 0x01 ? 3 : 4;
++                if (length <= startLen) {
++                    [parameterSetBuffers removeAllObjects];
++                    return DR_NEED_IDR;
++                }
+                 [parameterSetBuffers addObject:[NSData dataWithBytes:&data[startLen] length:length - startLen]];
+             }
+             
+@@ -510,106 +520,86 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+     }
+     
+     if (formatDesc == NULL) {
+-        // Can't decode if we haven't gotten our parameter sets yet
+-        free(data);
++        // Can't decode if we haven't gotten our parameter sets yet.
++        free(storage);
+         return DR_NEED_IDR;
+     }
+-    
+-    // Check for previous decoder errors before doing anything
++
+     if (displayLayer.status == AVQueuedSampleBufferRenderingStatusFailed) {
+         Log(LOG_E, @"Display layer rendering failed: %@", displayLayer.error);
+-        
+-        // Recreate the display layer. We are already on the main thread,
+-        // so this is safe to do right here.
+         [self reinitializeDisplayLayer];
+-        
+-        // Request an IDR frame to initialize the new decoder
+-        free(data);
++        free(storage);
+         return DR_NEED_IDR;
+     }
+-    
+-    // Now we're decoding actual frame data here
+-    CMBlockBufferRef frameBlockBuffer;
+-    CMBlockBufferRef dataBlockBuffer;
+-    
+-    status = CMBlockBufferCreateWithMemoryBlock(NULL, data, length, kCFAllocatorDefault, NULL, 0, length, 0, &dataBlockBuffer);
++
++    // AV1 can use the incoming block directly. A one-NAL H.264/HEVC picture
++    // can also use a single block once we replace the Annex B prefix.
++    PictureBufferRange range = {PicturePrefixHeadroom, (size_t)length};
++    BOOL annexB = (videoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265)) != 0;
++    BOOL needsNALFixups = annexB && !RewriteSinglePictureNALUnit(storage, (size_t)length, &range);
++    CMBlockBufferRef sourceBuffer = NULL;
++    status = CMBlockBufferCreateWithMemoryBlock(NULL, storage, (size_t)length + PicturePrefixHeadroom,
++                                               kCFAllocatorDefault, NULL, range.offset, range.length, 0, &sourceBuffer);
+     if (status != noErr) {
+         Log(LOG_E, @"CMBlockBufferCreateWithMemoryBlock failed: %d", (int)status);
+-        free(data);
+-        return DR_NEED_IDR;
+-    }
+-    
+-    // From now on, CMBlockBuffer owns the data pointer and will free it when it's dereferenced
+-    
+-    status = CMBlockBufferCreateEmpty(NULL, 0, 0, &frameBlockBuffer);
+-    if (status != noErr) {
+-        Log(LOG_E, @"CMBlockBufferCreateEmpty failed: %d", (int)status);
+-        CFRelease(dataBlockBuffer);
++        free(storage);
+         return DR_NEED_IDR;
+     }
+-    
+-    // H.264 and HEVC formats require NAL prefix fixups from Annex B to length-delimited
+-    if (videoFormat & (VIDEO_FORMAT_MASK_H264 | VIDEO_FORMAT_MASK_H265)) {
+-        int lastOffset = -1;
+-        for (int i = 0; i < length - NALU_START_PREFIX_SIZE; i++) {
+-            // Search for a NALU
+-            if (data[i] == 0 && data[i+1] == 0 && data[i+2] == 1) {
+-                // It's the start of a new NALU
+-                if (lastOffset != -1) {
+-                    // We've seen a start before this so enqueue that NALU
+-                    [self updateAnnexBBufferForRange:frameBlockBuffer dataBlock:dataBlockBuffer offset:lastOffset length:i - lastOffset];
++
++    // From here Core Media owns the allocation. The fallback uses the original
++    // picture bytes and builds a segmented block for frames with more than one NAL.
++    CMBlockBufferRef frameBuffer = sourceBuffer;
++    if (needsNALFixups) {
++        frameBuffer = NULL;
++        status = CMBlockBufferCreateEmpty(NULL, 0, 0, &frameBuffer);
++        if (status == noErr) {
++            int lastOffset = -1;
++            for (int i = 0; i < length - NALU_START_PREFIX_SIZE; i++) {
++                if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
++                    if (lastOffset != -1) {
++                        status = [self updateAnnexBBufferForRange:frameBuffer dataBlock:sourceBuffer
++                                                          offset:lastOffset length:i - lastOffset];
++                        if (status != noErr) {
++                            break;
++                        }
++                    }
++                    lastOffset = i;
+                 }
+-                
+-                lastOffset = i;
++            }
++            if (status == noErr && lastOffset != -1) {
++                status = [self updateAnnexBBufferForRange:frameBuffer dataBlock:sourceBuffer
++                                                  offset:lastOffset length:length - lastOffset];
+             }
+         }
+-        
+-        if (lastOffset != -1) {
+-            // Enqueue the remaining data
+-            [self updateAnnexBBufferForRange:frameBlockBuffer dataBlock:dataBlockBuffer offset:lastOffset length:length - lastOffset];
+-        }
+-    }
+-    else {
+-        // For formats that require no length-changing fixups, just append a reference to the raw data block
+-        status = CMBlockBufferAppendBufferReference(frameBlockBuffer, dataBlockBuffer, 0, length, 0);
+-        if (status != noErr) {
+-            Log(LOG_E, @"CMBlockBufferAppendBufferReference failed: %d", (int)status);
++        if (status != noErr || CMBlockBufferGetDataLength(frameBuffer) == 0) {
++            if (frameBuffer) {
++                CFRelease(frameBuffer);
++            }
++            CFRelease(sourceBuffer);
+             return DR_NEED_IDR;
+         }
+     }
+-        
++
+     CMSampleBufferRef sampleBuffer;
+-    
+     CMSampleTimingInfo sampleTiming = {kCMTimeInvalid, CMTimeMake(du->presentationTimeUs, 1000000), kCMTimeInvalid};
+-    
+-    status = CMSampleBufferCreateReady(kCFAllocatorDefault,
+-                                  frameBlockBuffer,
+-                                  formatDesc, 1, 1,
+-                                  &sampleTiming, 0, NULL,
+-                                  &sampleBuffer);
++    status = CMSampleBufferCreateReady(kCFAllocatorDefault, frameBuffer, formatDesc, 1, 1,
++                                       &sampleTiming, 0, NULL, &sampleBuffer);
++    if (needsNALFixups) {
++        CFRelease(frameBuffer);
++    }
++    CFRelease(sourceBuffer);
+     if (status != noErr) {
+         Log(LOG_E, @"CMSampleBufferCreate failed: %d", (int)status);
+-        CFRelease(dataBlockBuffer);
+-        CFRelease(frameBlockBuffer);
+         return DR_NEED_IDR;
+     }
+ 
+-    // Enqueue the next frame
+-    [self->displayLayer enqueueSampleBuffer:sampleBuffer];
+-    
+-    if (du->frameType == FRAME_TYPE_IDR) {
+-        // Ensure the layer is visible now
+-        self->displayLayer.hidden = NO;
+-        
+-        // Tell our parent VC to hide the progress indicator
+-        [self->_callbacks videoContentShown];
+-    }
+-    
+-    // Dereference the buffers
+-    CFRelease(dataBlockBuffer);
+-    CFRelease(frameBlockBuffer);
++    [displayLayer enqueueSampleBuffer:sampleBuffer];
+     CFRelease(sampleBuffer);
+-    
++
++    if (du->frameType == FRAME_TYPE_IDR && displayLayer.hidden) {
++        displayLayer.hidden = NO;
++        [_callbacks videoContentShown];
++    }
+     return DR_OK;
+ }
+ 
 diff --git a/Limelight/ViewControllers/StreamFrameViewController.m b/Limelight/ViewControllers/StreamFrameViewController.m
-index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db8de109a5 100644
+index a4c8f344868e24a47a798a9925ce887f8ef465e6..8ce971267b0678d8474cc36992063aa984b7d201 100644
 --- a/Limelight/ViewControllers/StreamFrameViewController.m
 +++ b/Limelight/ViewControllers/StreamFrameViewController.m
-@@ -50,6 +50,13 @@
+@@ -50,6 +50,15 @@
      
  #if !TARGET_OS_TV
      UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
@@ -1533,12 +1953,14 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db
 +    WindowsQuickKeys *_quickKeys;
 +    UILabel *_keyDiagnostics;
 +    NSTimer *_keyDiagnosticsTimer;
++    uint64_t _keyDiagnosticsRevision;
 +    BOOL _streamKeyboardConnected;
++    BOOL _leanOverlay;
 +    short _selectedDisplayKey;
  #endif
  }
  
-@@ -62,6 +69,13 @@
+@@ -62,6 +71,13 @@
  #endif
  }
  
@@ -1552,7 +1974,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db
  #if TARGET_OS_TV
  - (void)controllerPauseButtonPressed:(id)sender { }
  - (void)controllerPauseButtonDoublePressed:(id)sender {
-@@ -218,6 +232,11 @@
+@@ -218,6 +234,11 @@
  - (void)willMoveToParentViewController:(UIViewController *)parent {
      // Only cleanup when we're being destroyed
      if (parent == nil) {
@@ -1564,7 +1986,52 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db
          [_controllerSupport cleanup];
          [UIApplication sharedApplication].idleTimerDisabled = NO;
          [_streamMan stopStream];
-@@ -306,6 +325,12 @@
+@@ -254,14 +275,14 @@
+ #endif
+ 
+ - (void)updateStatsOverlay {
+-    NSString* overlayText = [self->_streamMan getStatsOverlayText];
+-    
+-    dispatch_async(dispatch_get_main_queue(), ^{
+-        [self updateOverlayText:overlayText];
+-    });
++    [self updateOverlayText:[_streamMan getStatsOverlayText]];
+ }
+ 
+ - (void)updateOverlayText:(NSString*)text {
++    if (text == nil) {
++        _overlayView.hidden = YES;
++        return;
++    }
+     if (_overlayView == nil) {
+         _overlayView = [[UITextView alloc] init];
+ #if !TARGET_OS_TV
+@@ -287,25 +308,21 @@
+         [self.view addSubview:_overlayView];
+     }
+     
+-    if (text != nil) {
+-        // We set our bounds to the maximum width in order to work around a bug where
+-        // sizeToFit interacts badly with the UITextView's line breaks, causing the
+-        // width to get smaller and smaller each time as more line breaks are inserted.
+-        [_overlayView setBounds:CGRectMake(self.view.frame.origin.x,
+-                                           _overlayView.frame.origin.y,
+-                                           self.view.frame.size.width,
+-                                           _overlayView.frame.size.height)];
+-        [_overlayView setText:text];
+-        [_overlayView sizeToFit];
+-        [_overlayView setCenter:CGPointMake(self.view.frame.size.width / 2, _overlayView.frame.size.height / 2)];
+-        [_overlayView setHidden:NO];
+-    }
+-    else {
+-        [_overlayView setHidden:YES];
+-    }
++    // Size against the full view so line wrapping doesn't compound across updates.
++    _overlayView.bounds = self.view.bounds;
++    _overlayView.text = text;
++    [_overlayView sizeToFit];
++    _overlayView.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
++    _overlayView.hidden = NO;
  }
  
  - (void) returnToMainFrame {
@@ -1577,7 +2044,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db
      // Reset display mode back to default
      [self updatePreferredDisplayMode:NO];
      
-@@ -322,6 +347,7 @@
+@@ -322,6 +339,7 @@
      }
      
  #if !TARGET_OS_TV
@@ -1585,7 +2052,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db
      // Terminate the stream if the app is inactive for 60 seconds
      Log(LOG_I, @"Starting inactivity termination timer");
      _inactivityTimer = [NSTimer scheduledTimerWithTimeInterval:60
-@@ -341,6 +367,9 @@
+@@ -341,6 +359,9 @@
  }
  
  - (void)applicationDidBecomeActive:(NSNotification *)notification {
@@ -1595,7 +2062,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db
      // Stop the background timer, since we're foregrounded again
      if (_inactivityTimer != nil) {
          Log(LOG_I, @"Stopping inactivity timer after becoming active again");
-@@ -367,6 +396,172 @@
+@@ -367,6 +388,230 @@
      [self returnToMainFrame];
  }
  
@@ -1608,20 +2075,68 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db
 +- (void)setKeyboardStreamingActive:(BOOL)active {
 +    if (active) {
 +        [_streamView setStreamKeyboardActive:YES];
-+        [_quickKeys setActive:YES];
++        if (!_leanOverlay && !_quickKeys) {
++            _quickKeys = [[WindowsQuickKeys alloc] initWithView:self.view keyboard:_streamView.hardwareKeyboard];
++        }
++        [_quickKeys setActive:!_leanOverlay];
 +    } else {
 +        [_quickKeys setActive:NO];
 +        [_streamView setStreamKeyboardActive:NO];
 +    }
 +    _keyboardButton.enabled = active;
 +    _displayButton.enabled = active;
++    [self updateKeyboardDiagnosticsActivity:active && !_leanOverlay];
++    [self setStatisticsOverlayActive:active && !_leanOverlay && _settings.statsOverlay];
++}
++
++- (void)setStatisticsOverlayActive:(BOOL)active {
++    if (active && !_statsUpdateTimer) {
++        _statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1 target:self
++                                                          selector:@selector(updateStatsOverlay)
++                                                          userInfo:nil repeats:YES];
++        _statsUpdateTimer.tolerance = 0.15;
++    } else if (!active && _statsUpdateTimer) {
++        [_statsUpdateTimer invalidate];
++        _statsUpdateTimer = nil;
++        [self updateOverlayText:nil];
++    }
++}
++
++- (void)updateKeyboardDiagnosticsActivity:(BOOL)active {
 +    _keyDiagnostics.hidden = !active;
++    if (!active || !_keyDiagnostics) {
++        [_keyDiagnosticsTimer invalidate];
++        _keyDiagnosticsTimer = nil;
++        return;
++    }
++    if (_keyDiagnosticsTimer) {
++        return;
++    }
++
++    _keyDiagnosticsRevision = _streamView.hardwareKeyboard.diagnosticRevision;
++    _keyDiagnostics.text = [_streamView.hardwareKeyboard diagnosticSummary];
++    __weak typeof(self) weakSelf = self;
++    _keyDiagnosticsTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
++        typeof(self) controller = weakSelf;
++        if (!controller) {
++            return;
++        }
++        WindowsHardwareKeyboard *keyboard = controller->_streamView.hardwareKeyboard;
++        uint64_t revision = keyboard.diagnosticRevision;
++        if (controller->_keyDiagnosticsRevision != revision) {
++            controller->_keyDiagnosticsRevision = revision;
++            controller->_keyDiagnostics.text = [keyboard diagnosticSummary];
++        }
++    }];
++    _keyDiagnosticsTimer.tolerance = 0.1;
 +}
 +
 +- (void)toggleKeyboardDiagnostics {
-+    if (_keyDiagnosticsTimer) {
-+        [_keyDiagnosticsTimer invalidate];
-+        _keyDiagnosticsTimer = nil;
++    if (_leanOverlay) {
++        return;
++    }
++    if (_keyDiagnostics) {
++        [self updateKeyboardDiagnosticsActivity:NO];
 +        [_keyDiagnostics removeFromSuperview];
 +        _keyDiagnostics = nil;
 +        return;
@@ -1640,21 +2155,23 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db
 +        [_keyDiagnostics.bottomAnchor constraintEqualToAnchor:_keyboardButton.topAnchor constant:-8],
 +        [_keyDiagnostics.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-12],
 +    ]];
-+    _keyDiagnostics.text = [_streamView.hardwareKeyboard diagnosticSummary];
-+    __weak typeof(self) weakSelf = self;
-+    _keyDiagnosticsTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
-+        typeof(self) controller = weakSelf;
-+        if (controller && !controller->_keyDiagnostics.hidden) {
-+            controller->_keyDiagnostics.text = [controller->_streamView.hardwareKeyboard diagnosticSummary];
-+        }
-+    }];
++    [self updateKeyboardDiagnosticsActivity:_keyboardButton.enabled];
++}
++
++- (void)toggleLeanOverlay {
++    _leanOverlay = !_leanOverlay;
++    [NSUserDefaults.standardUserDefaults setBool:_leanOverlay forKey:@"moonlightLeanOverlay"];
++    [self updateKeyboardActivity];
++    if (_leanOverlay) {
++        _quickKeys = nil;
++    }
 +}
 +
 +- (void)showStreamKeyboardControls {
 +    if (_keyboardButton) {
 +        return;
 +    }
-+    _quickKeys = [[WindowsQuickKeys alloc] initWithView:self.view keyboard:_streamView.hardwareKeyboard];
++    _leanOverlay = [NSUserDefaults.standardUserDefaults boolForKey:@"moonlightLeanOverlay"];
 +    _keyboardButton = [UIButton buttonWithType:UIButtonTypeSystem];
 +    _keyboardButton.translatesAutoresizingMaskIntoConstraints = NO;
 +    _keyboardButton.tintColor = UIColor.whiteColor;
@@ -1687,8 +2204,16 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db
 +            if (controller) {
 +                [controller->_streamView refreshHardwareKeyCommands];
 +            }
-+        } diagnostics:^{ [weakSelf toggleKeyboardDiagnostics]; }];
-+        completion(@[software, hangul, altTab, settings, [controller->_quickKeys menu]]);
++        } diagnosticsEnabled:!controller->_leanOverlay diagnostics:^{ [weakSelf toggleKeyboardDiagnostics]; }];
++        UIAction *lean = [UIAction actionWithTitle:@"경량 오버레이" image:nil identifier:nil handler:^(UIAction *action) {
++            [weakSelf toggleLeanOverlay];
++        }];
++        lean.state = controller->_leanOverlay ? UIMenuElementStateOn : UIMenuElementStateOff;
++        NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithArray:@[software, hangul, altTab, settings, lean]];
++        if (controller->_quickKeys) {
++            [items addObject:[controller->_quickKeys menu]];
++        }
++        completion(items);
 +    }];
 +    _keyboardButton.menu = [UIMenu menuWithChildren:@[menu]];
 +    _keyboardButton.showsMenuAsPrimaryAction = YES;
@@ -1768,20 +2293,27 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db
  - (void) connectionStarted {
      Log(LOG_I, @"Connection started");
      dispatch_async(dispatch_get_main_queue(), ^{
-@@ -378,6 +573,12 @@
+@@ -378,7 +623,12 @@
          [self->_streamView showOnScreenControls];
          
          [self->_controllerSupport connectionEstablished];
+-        
 +#if !TARGET_OS_TV
 +        [self showSunshineDisplayButton];
 +        [self showStreamKeyboardControls];
 +        self->_streamKeyboardConnected = YES;
 +        [self updateKeyboardActivity];
-+#endif
-         
++#else
          if (self->_settings.statsOverlay) {
              self->_statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f
-@@ -391,7 +592,13 @@
+                                                                        target:self
+@@ -386,12 +636,19 @@
+                                                                      userInfo:nil
+                                                                       repeats:YES];
+         }
++#endif
+     });
+ }
  
  - (void)connectionTerminated:(int)errorCode {
      Log(LOG_I, @"Connection terminated: %d", errorCode);

@@ -25,6 +25,11 @@ jobs:
         run: |
           swiftc moonlight-ios/Limelight/Input/WindowsKeyboardState.swift moonlight-build/Tests/main.swift -o "$RUNNER_TEMP/keyboard-tests"
           "$RUNNER_TEMP/keyboard-tests"
+      - name: Test video sample buffers
+        run: |
+          clang -std=c11 -O2 -Wall -Wextra -Werror -framework CoreMedia -framework CoreFoundation \
+            -Imoonlight-ios/Limelight/Stream moonlight-build/Tests/picture-buffer.c -o "$RUNNER_TEMP/picture-buffer-tests"
+          "$RUNNER_TEMP/picture-buffer-tests"
       - name: Build unsigned IPA
         env:
           MOONLIGHT_BUILD_NUMBER: ${{ github.run_number }}

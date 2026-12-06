@@ -15,6 +15,12 @@ Open the keyboard icon in the lower-left corner during a stream. Windows hardwar
 - Screen keys work with the software keyboard closed. Use the keyboard menu to show or hide them, switch the Game and PC key profiles, or edit them. Drag to move a key and tap an editing key to change its assignment, size or opacity. Each profile saves a portrait and a landscape placement. The profiles configure screen keys independently of Moonlight's video settings.
 - Optional input diagnostics show event counts and numeric key usages during the stream. They do not store typed text or a key history.
 
+## Lightweight playback
+
+Turn on **경량 오버레이** in the keyboard menu to suspend the floating screen keys, statistics overlay and key diagnostics. The keyboard and display selectors stay available. Toggle it off to restore your overlay preferences.
+
+Playback uses a single Core Media buffer for AV1 or for an H.264/HEVC picture with a single NAL unit. Frames with multiple NAL units still use the existing conversion path. Display callbacks keep running during iPad scroll and control tracking.
+
 [GitHub Actions](https://github.com/hun-park/moonlight-displays/actions) builds an unsigned IPA for sideloading. The build uses a separate bundle identifier, `com.hunpark.moonlight.displays`.
 
 ## Source and build
