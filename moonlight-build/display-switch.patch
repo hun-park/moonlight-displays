@@ -1,34 +1,1615 @@
+diff --git a/Limelight/Input/KeyboardInputField.h b/Limelight/Input/KeyboardInputField.h
+index eff86ebe99733af437586500981ba168e1bae1b0..52368907f31220e33b70bdbe99b8c48e962be868 100644
+--- a/Limelight/Input/KeyboardInputField.h
++++ b/Limelight/Input/KeyboardInputField.h
+@@ -12,6 +12,10 @@ NS_ASSUME_NONNULL_BEGIN
+ 
+ @interface KeyboardInputField : UITextField
+ 
++#if !TARGET_OS_TV
++@property (nonatomic, copy, nullable) NSSet<UIPress *> *(^unhandledHardwarePresses)(NSSet<UIPress *> *, BOOL);
++#endif
++
+ 
+ @end
+ 
+diff --git a/Limelight/Input/KeyboardInputField.m b/Limelight/Input/KeyboardInputField.m
+index 2fb0e731ec2261e050b2cfa495fa26d0bd5344a1..ca33c6136d1bcd910b839eb7903e2798d2d9842a 100644
+--- a/Limelight/Input/KeyboardInputField.m
++++ b/Limelight/Input/KeyboardInputField.m
+@@ -10,6 +10,37 @@
+ 
+ @implementation KeyboardInputField
+ 
++#if !TARGET_OS_TV
++- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
++    NSSet *remaining = self.unhandledHardwarePresses ? self.unhandledHardwarePresses(presses, YES) : presses;
++    if (remaining.count) {
++        [super pressesBegan:remaining withEvent:event];
++    }
++}
++
++- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
++    NSSet *remaining = self.unhandledHardwarePresses ? self.unhandledHardwarePresses(presses, NO) : presses;
++    if (remaining.count) {
++        [super pressesEnded:remaining withEvent:event];
++    }
++}
++
++- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
++    NSSet *remaining = self.unhandledHardwarePresses ? self.unhandledHardwarePresses(presses, NO) : presses;
++    if (remaining.count) {
++        [super pressesCancelled:remaining withEvent:event];
++    }
++}
++
++- (void)unmarkText {
++    BOOL wasComposing = self.markedTextRange != nil;
++    [super unmarkText];
++    if (wasComposing && self.markedTextRange == nil) {
++        [self sendActionsForControlEvents:UIControlEventEditingChanged];
++    }
++}
++#endif
++
+ - (UIEditingInteractionConfiguration) editingInteractionConfiguration {
+     // Suppress the Undo menu that appears with a 3 finger tap
+     return UIEditingInteractionConfigurationNone;
+diff --git a/Limelight/Input/KeyboardSupport.h b/Limelight/Input/KeyboardSupport.h
+index 6cecb4d5655971449d67d4d20670be70b1cff411..6aacf848bf0546bc31445a5316f6ff3ce5cee407 100644
+--- a/Limelight/Input/KeyboardSupport.h
++++ b/Limelight/Input/KeyboardSupport.h
+@@ -18,6 +18,7 @@ struct KeyEvent {
+ 
+ + (BOOL)sendKeyEventForPress:(UIPress*)press down:(BOOL)down API_AVAILABLE(ios(13.4));
+ + (BOOL)sendKeyEvent:(UIKey*)key down:(BOOL)down API_AVAILABLE(ios(13.4));
+++ (BOOL)sendHardwareUsage:(NSUInteger)usage down:(BOOL)down;
+ + (struct KeyEvent) translateKeyEvent:(unichar) inputChar withModifierFlags:(UIKeyModifierFlags)modifierFlags;
+ 
+ @end
+diff --git a/Limelight/Input/KeyboardSupport.m b/Limelight/Input/KeyboardSupport.m
+index f4b8f5a60cf22fc544797fc348e015097f50c2e0..d1edbfa3d4a57e9423dcf92f73196b8085d135ff 100644
+--- a/Limelight/Input/KeyboardSupport.m
++++ b/Limelight/Input/KeyboardSupport.m
+@@ -9,6 +9,10 @@
+ #import "KeyboardSupport.h"
+ #include <Limelight.h>
+ 
++@interface KeyboardSupport ()
+++ (short)virtualKeyForUsage:(NSUInteger)usage modifiers:(char *)modifiers;
++@end
++
+ @implementation KeyboardSupport
+ 
+ + (BOOL)sendKeyEventForPress:(UIPress*)press down:(BOOL)down API_AVAILABLE(ios(13.4)) {
+@@ -61,40 +65,57 @@
+         modifierFlags |= MODIFIER_META;
+     }
+     
++    keyCode = [self virtualKeyForUsage:key.keyCode modifiers:&modifierFlags];
++    if (keyCode == 0) {
++        return NO;
++    }
++    LiSendKeyboardEvent(0x8000 | keyCode, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, modifierFlags);
++    return YES;
++}
++
+++ (BOOL)sendHardwareUsage:(NSUInteger)usage down:(BOOL)down {
++    char modifiers = 0;
++    short keyCode = [self virtualKeyForUsage:usage modifiers:&modifiers];
++    return keyCode != 0 &&
++        LiSendKeyboardEvent(0x8000 | keyCode, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, modifiers) == 0;
++}
++
+++ (short)virtualKeyForUsage:(NSUInteger)usage modifiers:(char *)modifiers {
++    short keyCode = 0;
+     // This converts UIKeyboardHIDUsage values to Win32 VK_* values
+     // https://docs.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes
+-    if (key.keyCode >= UIKeyboardHIDUsageKeyboardA &&
+-        key.keyCode <= UIKeyboardHIDUsageKeyboardZ) {
+-        keyCode = (key.keyCode - UIKeyboardHIDUsageKeyboardA) + 0x41;
++    if (usage >= UIKeyboardHIDUsageKeyboardA &&
++        usage <= UIKeyboardHIDUsageKeyboardZ) {
++        keyCode = (usage - UIKeyboardHIDUsageKeyboardA) + 0x41;
+     }
+-    else if (key.keyCode == UIKeyboardHIDUsageKeyboard0) {
++    else if (usage == UIKeyboardHIDUsageKeyboard0) {
+         // This key is at the beginning of the VK_ range but the end
+         // of the UIKeyboardHIDUsageKeyboard range.
+         keyCode = 0x30;
+     }
+-    else if (key.keyCode >= UIKeyboardHIDUsageKeyboard1 &&
+-             key.keyCode <= UIKeyboardHIDUsageKeyboard9) {
+-        keyCode = (key.keyCode - UIKeyboardHIDUsageKeyboard1) + 0x31;
++    else if (usage >= UIKeyboardHIDUsageKeyboard1 &&
++             usage <= UIKeyboardHIDUsageKeyboard9) {
++        keyCode = (usage - UIKeyboardHIDUsageKeyboard1) + 0x31;
+     }
+-    else if (key.keyCode == UIKeyboardHIDUsageKeypad0) {
++    else if (usage == UIKeyboardHIDUsageKeypad0) {
+         // This key is at the beginning of the VK_ range but the end
+         // of the UIKeyboardHIDUsageKeypad range.
+         keyCode = 0x60;
+     }
+-    else if (key.keyCode >= UIKeyboardHIDUsageKeypad1 &&
+-             key.keyCode <= UIKeyboardHIDUsageKeypad9) {
+-        keyCode = (key.keyCode - UIKeyboardHIDUsageKeypad1) + 0x61;
++    else if (usage >= UIKeyboardHIDUsageKeypad1 &&
++             usage <= UIKeyboardHIDUsageKeypad9) {
++        keyCode = (usage - UIKeyboardHIDUsageKeypad1) + 0x61;
+     }
+-    else if (key.keyCode >= UIKeyboardHIDUsageKeyboardF1 &&
+-             key.keyCode <= UIKeyboardHIDUsageKeyboardF12) {
+-        keyCode = (key.keyCode - UIKeyboardHIDUsageKeyboardF1) + 0x70;
++    else if (usage >= UIKeyboardHIDUsageKeyboardF1 &&
++             usage <= UIKeyboardHIDUsageKeyboardF12) {
++        keyCode = (usage - UIKeyboardHIDUsageKeyboardF1) + 0x70;
+     }
+-    else if (key.keyCode >= UIKeyboardHIDUsageKeyboardF13 &&
+-             key.keyCode <= UIKeyboardHIDUsageKeyboardF24) {
+-        keyCode = (key.keyCode - UIKeyboardHIDUsageKeyboardF13) + 0x7C;
++    else if (usage >= UIKeyboardHIDUsageKeyboardF13 &&
++             usage <= UIKeyboardHIDUsageKeyboardF24) {
++        keyCode = (usage - UIKeyboardHIDUsageKeyboardF13) + 0x7C;
+     }
+     else {
+-        switch (key.keyCode) {
++        switch (usage) {
+             case UIKeyboardHIDUsageKeyboardReturnOrEnter:
+                 keyCode = 0x0D;
+                 break;
+@@ -202,7 +223,7 @@
+                 break;
+             case UIKeyboardHIDUsageKeypadEnter:
+                 keyCode = 0x0D;
+-                modifierFlags |= MODIFIER_EXTENDED;
++                *modifiers |= MODIFIER_EXTENDED;
+                 break;
+             case UIKeyboardHIDUsageKeypadPeriod:
+                 keyCode = 0x6E;
+@@ -253,16 +274,11 @@
+                 keyCode = 0x1B; // This value corresponds to "Escape", which is missing from most Apple branded iPad keyboards.
+                 break;
+             default:
+-                NSLog(@"Unhandled HID usage: %lu", (unsigned long)key.keyCode);
+-                assert(0);
+-                return false;
++                return 0;
+         }
+     }
+     
+-    LiSendKeyboardEvent(0x8000 | keyCode,
+-                        down ? KEY_ACTION_DOWN : KEY_ACTION_UP,
+-                        modifierFlags);
+-    return true;
++    return keyCode;
+ }
+ 
+ + (struct KeyEvent)translateKeyEvent:(unichar)inputChar withModifierFlags:(UIKeyModifierFlags)modifierFlags {
+diff --git a/Limelight/Input/StreamView.h b/Limelight/Input/StreamView.h
+index 9f500101a96d544c937436a8ea9c4537b607ffc8..6d6aeab42bcccf7f6b3ad9a8422f391e89aa498b 100644
+--- a/Limelight/Input/StreamView.h
++++ b/Limelight/Input/StreamView.h
+@@ -32,6 +32,10 @@
+ 
+ #if !TARGET_OS_TV
+ - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse;
++- (WindowsHardwareKeyboard *)hardwareKeyboard;
++- (void)setStreamKeyboardActive:(BOOL)active;
++- (void)toggleSoftwareKeyboard;
++- (void)refreshHardwareKeyCommands;
+ #endif
+ 
+ @end
+diff --git a/Limelight/Input/StreamView.m b/Limelight/Input/StreamView.m
+index 7dedeb35edc2299a48ccd7d886c44871c68cc928..93f479894e3fad73504808110b22fb606aec9b77 100644
+--- a/Limelight/Input/StreamView.m
++++ b/Limelight/Input/StreamView.m
+@@ -21,8 +21,11 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+     OnScreenControls* onScreenControls;
+     
+     KeyboardInputField* keyInputField;
+-    BOOL isInputingText;
+-    NSMutableSet* keysDown;
++#if !TARGET_OS_TV
++    WindowsHardwareKeyboard *hardwareKeyboard;
++    NSMutableSet<UIButton *> *accessoryModifiers;
++    BOOL streamKeyboardActive;
++#endif
+     
+     float streamAspectRatio;
+     
+@@ -54,8 +57,24 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+     
+     TemporarySettings* settings = [[[DataManager alloc] init] getSettings];
+     
+-    keysDown = [[NSMutableSet alloc] init];
+     keyInputField = [[KeyboardInputField alloc] initWithFrame:CGRectZero];
++    keyInputField.delegate = self;
++    [keyInputField addTarget:self action:@selector(onKeyboardPressed:) forControlEvents:UIControlEventEditingChanged];
++#if !TARGET_OS_TV
++    accessoryModifiers = [NSMutableSet set];
++    hardwareKeyboard = [[WindowsHardwareKeyboard alloc] initWithSender:^BOOL(uint32_t usage, BOOL down) {
++        return [KeyboardSupport sendHardwareUsage:usage down:down];
++    }];
++    __weak WindowsHardwareKeyboard *weakKeyboard = hardwareKeyboard;
++    keyInputField.unhandledHardwarePresses = ^NSSet<UIPress *> *(NSSet<UIPress *> *presses, BOOL down) {
++        NSMutableSet *remaining = [presses mutableCopy];
++        NSSet *handled = [weakKeyboard handlePresses:presses pressed:down];
++        if (handled) {
++            [remaining minusSet:handled];
++        }
++        return remaining;
++    };
++#endif
+     [keyInputField setKeyboardType:UIKeyboardTypeDefault];
+     [keyInputField setAutocorrectionType:UITextAutocorrectionTypeNo];
+     [keyInputField setAutocapitalizationType:UITextAutocapitalizationTypeNone];
+@@ -351,102 +370,151 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+         // is triggered.
+         [touchHandler touchesBegan:touches withEvent:event];
+         
+-        if ([[event allTouches] count] == 3) {
+-            if (isInputingText) {
+-                Log(LOG_D, @"Closing the keyboard");
+-                [keyInputField resignFirstResponder];
+-                isInputingText = false;
+-            } else {
+-                Log(LOG_D, @"Opening the keyboard");
+-                // Prepare the textbox used to capture keyboard events.
+-                keyInputField.delegate = self;
+-                keyInputField.text = @"0";
+-#if !TARGET_OS_TV
+-                // Prepare the toolbar above the keyboard for more options
+-                UIToolbar *customToolbarView = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, 44)];
+-                
+-                UIBarButtonItem *doneBarButton = [self createButtonWithImageNamed:@"DoneIcon.png" backgroundColor:[UIColor clearColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x00 isToggleable:NO];
+-                UIBarButtonItem *windowsBarButton = [self createButtonWithImageNamed:@"WindowsIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x5B isToggleable:YES];
+-                UIBarButtonItem *tabBarButton = [self createButtonWithImageNamed:@"TabIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x09 isToggleable:NO];
+-                UIBarButtonItem *shiftBarButton = [self createButtonWithImageNamed:@"ShiftIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0xA0 isToggleable:YES];
+-                UIBarButtonItem *escapeBarButton = [self createButtonWithImageNamed:@"EscapeIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x1B isToggleable:NO];
+-                UIBarButtonItem *controlBarButton = [self createButtonWithImageNamed:@"ControlIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0xA2 isToggleable:YES];
+-                UIBarButtonItem *altBarButton = [self createButtonWithImageNamed:@"AltIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0xA4 isToggleable:YES];
+-                UIBarButtonItem *deleteBarButton = [self createButtonWithImageNamed:@"DeleteIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x2E isToggleable:NO];
+-                UIBarButtonItem *flexibleSpace = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+-                
+-                [customToolbarView setItems:[NSArray arrayWithObjects:doneBarButton, windowsBarButton, escapeBarButton, tabBarButton, shiftBarButton, controlBarButton, altBarButton, deleteBarButton, flexibleSpace, nil]];
+-                keyInputField.inputAccessoryView = customToolbarView;
+-#endif
+-                [keyInputField becomeFirstResponder];
+-                [keyInputField addTarget:self action:@selector(onKeyboardPressed:) forControlEvents:UIControlEventEditingChanged];
+-                
+-                // Undo causes issues for our state management, so turn it off
+-                [keyInputField.undoManager disableUndoRegistration];
+-                
+-                isInputingText = true;
+-            }
++        if ([[event touchesForView:self] count] == 3) {
++            [self toggleSoftwareKeyboard];
+         }
+     }
+ }
+ 
+-- (UIBarButtonItem *)createButtonWithImageNamed:(NSString *)imageName backgroundColor:(UIColor *)backgroundColor target:(id)target action:(SEL)action keyCode:(NSInteger)keyCode isToggleable:(BOOL)isToggleable {
+-    UIImage *image = [UIImage imageNamed:imageName];
+-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+-    [button setImage:image forState:UIControlStateNormal];
+-    button.frame = CGRectMake(0, 0, 30, 30);
+-    button.imageView.contentMode = UIViewContentModeScaleAspectFit;
+-    button.imageView.backgroundColor = backgroundColor;
+-    button.imageView.layer.cornerRadius = 10.0;
+-    button.imageEdgeInsets = UIEdgeInsetsMake(6, 6, 6, 6);
+-    [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
+-    objc_setAssociatedObject(button, "keyCode", @(keyCode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+-    objc_setAssociatedObject(button, "isToggleable", @(isToggleable), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+-    objc_setAssociatedObject(button, "isOn", @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+-    UIBarButtonItem *barButton = [[UIBarButtonItem alloc] initWithCustomView:button];
+-    return barButton;
+-}
+-
+-- (void)toolbarButtonClicked:(UIButton *)sender {
+-    BOOL isToggleable = [objc_getAssociatedObject(sender, "isToggleable") boolValue];
+-    BOOL isOn = [objc_getAssociatedObject(sender, "isOn") boolValue];
+-    if (isToggleable){
+-        isOn = !isOn;
+-        // Update the button's appearance based on its new state
+-        if (isOn) {
+-            sender.imageView.backgroundColor = [UIColor lightGrayColor];
+-        } else {
+-            sender.imageView.backgroundColor = [UIColor blackColor];
+-        }
++- (void)toggleSoftwareKeyboard {
++#if !TARGET_OS_TV
++    if (!streamKeyboardActive) {
++        return;
+     }
+-    // Update the new on/off state of the button
+-    objc_setAssociatedObject(sender, "isOn", @(isOn), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+-    // Get the keyCode parameter and convert to short for key press event
+-    short keyCode = [objc_getAssociatedObject(sender, "keyCode") shortValue];
+-    // Close keyboard if done button clicked
+-    if (!keyCode) {
++#endif
++    if (keyInputField.isFirstResponder) {
+         [keyInputField resignFirstResponder];
+-        isInputingText = false;
++        [self becomeFirstResponder];
++        return;
+     }
+-    else {
+-        // Send key press event using keyCode parameter, toggle if necessary
+-        if (isToggleable){
+-            if (isOn){
+-                LiSendKeyboardEvent(keyCode, KEY_ACTION_DOWN, 0);
+-                [keysDown addObject:@(keyCode)];
+-            } else {
+-                LiSendKeyboardEvent(keyCode, KEY_ACTION_UP, 0);
+-                [keysDown removeObject:@(keyCode)];
+-            }
++
++    keyInputField.text = @"0";
++#if !TARGET_OS_TV
++    keyInputField.inputAccessoryView = [self windowsKeyboardAccessory];
++#endif
++    [keyInputField becomeFirstResponder];
++    [keyInputField.undoManager disableUndoRegistration];
++}
++
++#if !TARGET_OS_TV
++- (WindowsHardwareKeyboard *)hardwareKeyboard {
++    return hardwareKeyboard;
++}
++
++- (void)setStreamKeyboardActive:(BOOL)active {
++    streamKeyboardActive = active;
++    if (!active) {
++        [self releaseAccessoryKeys];
++    }
++    [hardwareKeyboard setActive:active];
++    if (active && !keyInputField.isFirstResponder) {
++        [self becomeFirstResponder];
++    }
++    [self refreshHardwareKeyCommands];
++}
++
++- (void)refreshHardwareKeyCommands {
++    [self setNeedsUpdateOfKeyCommands];
++}
++
++- (UIButton *)accessoryButton:(NSString *)title usage:(NSUInteger)usage {
++    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
++    [button setTitle:title forState:UIControlStateNormal];
++    button.tag = usage;
++    button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
++    [button.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
++    [button addTarget:self action:@selector(accessoryKeyTapped:) forControlEvents:UIControlEventTouchUpInside];
++    return button;
++}
++
++- (UIView *)windowsKeyboardAccessory {
++    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, 46)];
++    bar.backgroundColor = UIColor.secondarySystemBackgroundColor;
++    UIButton *escape = [self accessoryButton:@"Esc" usage:41];
++    UIButton *done = [self accessoryButton:@"닫기" usage:0];
++    UIScrollView *scroll = [[UIScrollView alloc] init];
++    scroll.alwaysBounceHorizontal = YES;
++    scroll.showsHorizontalScrollIndicator = NO;
++
++    NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
++    NSArray<NSArray *> *keys = @[@[@"Ctrl", @224], @[@"Alt", @226], @[@"Shift", @225],
++                                 @[@"Win", @227], @[@"Tab", @43], @[@"한/영", @144],
++                                 @[@"Del", @76], @[@"←", @80], @[@"↑", @82],
++                                 @[@"↓", @81], @[@"→", @79]];
++    for (NSArray *key in keys) {
++        [buttons addObject:[self accessoryButton:key[0] usage:[key[1] unsignedIntegerValue]]];
++    }
++    for (NSUInteger n = 1; n <= 12; n++) {
++        [buttons addObject:[self accessoryButton:[NSString stringWithFormat:@"F%lu", (unsigned long)n] usage:57 + n]];
++    }
++
++    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:buttons];
++    row.spacing = 4;
++    row.translatesAutoresizingMaskIntoConstraints = NO;
++    [scroll addSubview:row];
++    UIStackView *container = [[UIStackView alloc] initWithArrangedSubviews:@[escape, scroll, done]];
++    container.translatesAutoresizingMaskIntoConstraints = NO;
++    [bar addSubview:container];
++    UILayoutGuide *safeArea = bar.safeAreaLayoutGuide;
++    [NSLayoutConstraint activateConstraints:@[
++        [container.leadingAnchor constraintEqualToAnchor:safeArea.leadingAnchor constant:4],
++        [container.trailingAnchor constraintEqualToAnchor:safeArea.trailingAnchor constant:-4],
++        [container.topAnchor constraintEqualToAnchor:bar.topAnchor],
++        [container.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor],
++        [row.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
++        [row.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
++        [row.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
++        [row.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
++        [row.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor],
++    ]];
++    return bar;
++}
++
++- (void)accessoryKeyTapped:(UIButton *)sender {
++    if (sender.tag == 0) {
++        [self toggleSoftwareKeyboard];
++        return;
++    }
++    uint32_t usage = (uint32_t)sender.tag;
++    if (usage >= 224 && usage <= 227) {
++        BOOL down = ![accessoryModifiers containsObject:sender];
++        if (down) {
++            [accessoryModifiers addObject:sender];
++        } else {
++            [accessoryModifiers removeObject:sender];
+         }
+-        else {
+-            LiSendKeyboardEvent(keyCode, KEY_ACTION_DOWN, 0);
+-            usleep(50 * 1000);
+-            LiSendKeyboardEvent(keyCode, KEY_ACTION_UP, 0);
++        [hardwareKeyboard sendTouchKey:usage pressed:down];
++        sender.backgroundColor = down ? UIColor.tertiarySystemFillColor : UIColor.clearColor;
++    } else {
++        if (usage == 144) {
++            [self releaseAccessoryKeys];
+         }
++        [hardwareKeyboard sendTouchKey:usage pressed:YES];
++        [hardwareKeyboard sendTouchKey:usage pressed:NO];
++    }
++}
++
++- (void)releaseAccessoryKeys {
++    for (UIButton *button in accessoryModifiers) {
++        [hardwareKeyboard sendTouchKey:(uint32_t)button.tag pressed:NO];
++        button.backgroundColor = UIColor.clearColor;
+     }
++    [accessoryModifiers removeAllObjects];
+ }
+ 
++- (void)windowsAltTab:(UIKeyCommand *)command {
++    [hardwareKeyboard altTabCommand];
++}
++
++- (void)windowsHangul:(UIKeyCommand *)command {
++    [hardwareKeyboard hangulCommand];
++}
++
++- (void)windowsNextDisplay:(UIKeyCommand *)command {
++    [hardwareKeyboard nextDisplayCommand];
++}
++#endif
++
+ - (BOOL)handleMouseButtonEvent:(int)buttonAction forTouches:(NSSet *)touches withEvent:(UIEvent *)event {
+ #if !TARGET_OS_TV
+     if (@available(iOS 13.4, *)) {
+@@ -547,41 +615,43 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+     }
+ }
+ 
+-- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+-    BOOL handled = NO;
+-    
+-    if (@available(iOS 13.4, tvOS 13.4, *)) {
+-        for (UIPress* press in presses) {
+-            // For now, we'll treated it as handled if we handle at least one of the
+-            // UIPress events inside the set.
+-            if ([KeyboardSupport sendKeyEventForPress:press down:YES]) {
+-                // This will prevent the legacy UITextField from receiving the event
+-                handled = YES;
+-            }
++- (NSSet<UIPress *> *)unhandledPresses:(NSSet<UIPress *> *)presses down:(BOOL)down {
++    NSMutableSet<UIPress *> *unhandled = [presses mutableCopy];
++#if !TARGET_OS_TV
++    if (!streamKeyboardActive) {
++        return unhandled;
++    }
++    if (hardwareKeyboard.routesHardware) {
++        [unhandled minusSet:[hardwareKeyboard handlePresses:presses pressed:down]];
++        return unhandled;
++    }
++#endif
++    for (UIPress *press in presses) {
++        if ([KeyboardSupport sendKeyEventForPress:press down:down]) {
++            [unhandled removeObject:press];
+         }
+     }
+-    
+-    if (!handled) {
+-        [super pressesBegan:presses withEvent:event];
++    return unhandled;
++}
++
++- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
++    NSSet *unhandled = [self unhandledPresses:presses down:YES];
++    if (unhandled.count) {
++        [super pressesBegan:unhandled withEvent:event];
+     }
+ }
+ 
+ - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+-    BOOL handled = NO;
+-    
+-    if (@available(iOS 13.4, tvOS 13.4, *)) {
+-        for (UIPress* press in presses) {
+-            // For now, we'll treated it as handled if we handle at least one of the
+-            // UIPress events inside the set.
+-            if ([KeyboardSupport sendKeyEventForPress:press down:NO]) {
+-                // This will prevent the legacy UITextField from receiving the event
+-                handled = YES;
+-            }
+-        }
++    NSSet *unhandled = [self unhandledPresses:presses down:NO];
++    if (unhandled.count) {
++        [super pressesEnded:unhandled withEvent:event];
+     }
+-    
+-    if (!handled) {
+-        [super pressesEnded:presses withEvent:event];
++}
++
++- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
++    NSSet *unhandled = [self unhandledPresses:presses down:NO];
++    if (unhandled.count) {
++        [super pressesCancelled:unhandled withEvent:event];
+     }
+ }
+ 
+@@ -772,59 +842,54 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+ }
+ 
+ - (BOOL)textFieldShouldReturn:(UITextField *)textField {
+-    // This method is called when the "Return" key is pressed.
++#if !TARGET_OS_TV
++    if (!streamKeyboardActive || textField.markedTextRange != nil) {
++        return NO;
++    }
++#endif
+     LiSendKeyboardEvent(0x0d, KEY_ACTION_DOWN, 0);
+-    usleep(50 * 1000);
+     LiSendKeyboardEvent(0x0d, KEY_ACTION_UP, 0);
+     return NO;
+ }
+ 
+ - (void)textFieldDidEndEditing:(UITextField *)textField {
+-    for (NSNumber* keyCode in keysDown) {
+-        LiSendKeyboardEvent([keyCode shortValue], KEY_ACTION_UP, 0);
+-    }
+-    [keysDown removeAllObjects];
++#if !TARGET_OS_TV
++    [self releaseAccessoryKeys];
++    [hardwareKeyboard releaseKeys];
++#endif
+ }
+ 
+ - (void)onKeyboardPressed:(UITextField *)textField {
+-    NSString* inputText = textField.text;
+-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+-        // If the text became empty, we know the user pressed the backspace key.
+-        if ([inputText isEqual:@""]) {
+-            LiSendKeyboardEvent(0x08, KEY_ACTION_DOWN, 0);
+-            usleep(50 * 1000);
+-            LiSendKeyboardEvent(0x08, KEY_ACTION_UP, 0);
+-        } else {
+-            // Character 0 will be our known sentinel value
+-            
+-            // Check if any characters exist which can't be represented in a basic key event
+-            for (int i = 1; i < [inputText length]; i++) {
+-                struct KeyEvent event = [KeyboardSupport translateKeyEvent:[inputText characterAtIndex:i] withModifierFlags:0];
+-                if (event.keycode == 0) {
+-                    // We found an unknown key, so send the entire string as UTF-8
+-                    const char* utf8String = [inputText UTF8String];
+-                    
+-                    // Skip the first character which is our sentinel
+-                    LiSendUtf8TextEvent(utf8String + 1, (int)strlen(utf8String) - 1);
+-                    return;
+-                }
+-            }
+-            
+-            // We didn't find any unknown characters, so send them all as basic key events
+-            for (int i = 1; i < [inputText length]; i++) {
+-                struct KeyEvent event = [KeyboardSupport translateKeyEvent:[inputText characterAtIndex:i] withModifierFlags:0];
+-                assert(event.keycode != 0);
+-                [self sendLowLevelEvent:event];
+-            }
+-        }
+-    });
+-    
+-    // Reset text field back to known state
++#if !TARGET_OS_TV
++    if (!streamKeyboardActive || textField.markedTextRange != nil) {
++        return;
++    }
++#endif
++    NSString *input = textField.text ?: @"";
+     textField.text = @"0";
+-    
+-    // Move the insertion point back to the end of the text box
+-    UITextRange *textRange = [textField textRangeFromPosition:textField.endOfDocument toPosition:textField.endOfDocument];
+-    [textField setSelectedTextRange:textRange];
++    UITextRange *end = [textField textRangeFromPosition:textField.endOfDocument toPosition:textField.endOfDocument];
++    textField.selectedTextRange = end;
++
++    if (input.length == 0) {
++        LiSendKeyboardEvent(0x08, KEY_ACTION_DOWN, 0);
++        LiSendKeyboardEvent(0x08, KEY_ACTION_UP, 0);
++        return;
++    }
++    if ([input hasPrefix:@"0"]) {
++        input = [input substringFromIndex:1];
++    }
++    for (NSUInteger index = 0; index < input.length; index++) {
++        struct KeyEvent event = [KeyboardSupport translateKeyEvent:[input characterAtIndex:index] withModifierFlags:0];
++        if (!event.keycode) {
++            const char *utf8 = input.UTF8String;
++            LiSendUtf8TextEvent(utf8, (int)strlen(utf8));
++            return;
++        }
++    }
++    for (NSUInteger index = 0; index < input.length; index++) {
++        struct KeyEvent event = [KeyboardSupport translateKeyEvent:[input characterAtIndex:index] withModifierFlags:0];
++        [self sendLowLevelEvent:event];
++    }
+ }
+ 
+ - (void)specialCharPressed:(UIKeyCommand *)cmd {
+@@ -839,20 +904,19 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+ }
+ 
+ - (void)sendLowLevelEvent:(struct KeyEvent)event {
+-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+-        // When we want to send a modified key (like uppercase letters) we need to send the
+-        // modifier ("shift") seperately from the key itself.
+-        if (event.modifier != 0) {
+-            LiSendKeyboardEvent(event.modifierKeycode, KEY_ACTION_DOWN, event.modifier);
+-        }
+-        // Let the host know these are not (necessarily) normalized to US English scancodes
+-        LiSendKeyboardEvent2(event.keycode, KEY_ACTION_DOWN, event.modifier, SS_KBE_FLAG_NON_NORMALIZED);
+-        usleep(50 * 1000);
+-        LiSendKeyboardEvent2(event.keycode, KEY_ACTION_UP, event.modifier, SS_KBE_FLAG_NON_NORMALIZED);
+-        if (event.modifier != 0) {
+-            LiSendKeyboardEvent(event.modifierKeycode, KEY_ACTION_UP, event.modifier);
+-        }
+-    });
++#if !TARGET_OS_TV
++    if (!streamKeyboardActive) {
++        return;
++    }
++#endif
++    if (event.modifier) {
++        LiSendKeyboardEvent(event.modifierKeycode, KEY_ACTION_DOWN, event.modifier);
++    }
++    LiSendKeyboardEvent2(event.keycode, KEY_ACTION_DOWN, event.modifier, SS_KBE_FLAG_NON_NORMALIZED);
++    LiSendKeyboardEvent2(event.keycode, KEY_ACTION_UP, event.modifier, SS_KBE_FLAG_NON_NORMALIZED);
++    if (event.modifier) {
++        LiSendKeyboardEvent(event.modifierKeycode, KEY_ACTION_UP, event.modifier);
++    }
+ }
+ 
+ - (BOOL)canBecomeFirstResponder {
+@@ -861,6 +925,11 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+ 
+ - (NSArray<UIKeyCommand *> *)keyCommands
+ {
++#if !TARGET_OS_TV
++    if (hardwareKeyboard.routesHardware) {
++        return [hardwareKeyboard shortcutCommands];
++    }
++#endif
+     NSString *charset = @"qwertyuiopasdfghjklzxcvbnm1234567890\t§[]\\'\"/.,`<>-´ç+`¡'º;ñ= ";
+     
+     NSMutableArray<UIKeyCommand *> * commands = [NSMutableArray<UIKeyCommand *> array];
+diff --git a/Limelight/Input/WindowsHardwareKeyboard.swift b/Limelight/Input/WindowsHardwareKeyboard.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d13925f6c9460b5388f070a47f72bb23115d97b
+--- /dev/null
++++ b/Limelight/Input/WindowsHardwareKeyboard.swift
+@@ -0,0 +1,297 @@
++import GameController
++import UIKit
++
++@objc final class WindowsHardwareKeyboard: NSObject {
++    private enum Preference: String {
++        case windows = "windowsHardwareKeyboard"
++        case caps = "hardwareCapsToHangul"
++        case controlSpace = "hardwareControlSpaceToHangul"
++        case escapeAlt = "hardwareEscapeAsOption"
++        case optionWin = "optionAsCommand"
++    }
++
++    private let defaults = UserDefaults.standard
++    private let send: (UInt32, Bool) -> Bool
++    private var state = WindowsHardwareKeyState()
++    private var mux = HardwareInputMux()
++    private var shortcuts = HardwareShortcutGate()
++    private var keyboard: GCKeyboard?
++    private var observers: [NSObjectProtocol] = []
++    private var hardwareDown: Set<UInt32> = []
++    private var touchDown: [UInt32: Int] = [:]
++    private var active = false
++    private var compatibilityOptionHeld = false
++    private var sourceCount: [HardwareKeySource: Int] = [:]
++    private var outgoingCount = 0
++    private var lastUsage: UInt32?
++    private var lastPacket: HardwareKeyPacket?
++    @objc var nextDisplay: (() -> Void)?
++
++    @objc(initWithSender:)
++    init(sender: @escaping (UInt32, Bool) -> Bool) {
++        send = sender
++        super.init()
++        defaults.register(defaults: [Preference.windows.rawValue: UIDevice.current.userInterfaceIdiom == .pad,
++                                     Preference.caps.rawValue: true,
++                                     Preference.controlSpace.rawValue: true, Preference.escapeAlt.rawValue: true,
++                                     Preference.optionWin.rawValue: false])
++    }
++
++    private func enabled(_ key: Preference) -> Bool { defaults.bool(forKey: key.rawValue) }
++    private var windows: Bool { enabled(.windows) }
++    @objc var routesHardware: Bool { windows || enabled(.optionWin) }
++
++    @objc func setActive(_ newValue: Bool) {
++        guard active != newValue else { return }
++        active = newValue
++        if active {
++            for name in [NSNotification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
++                observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
++                    [weak self] _ in self?.rebind()
++                })
++            }
++            rebind()
++        } else {
++            for observer in observers { NotificationCenter.default.removeObserver(observer) }
++            observers.removeAll()
++            rebind()
++            for code in touchDown.keys.sorted() { _ = send(code, false) }
++            touchDown.removeAll()
++        }
++    }
++
++    deinit {
++        keyboard?.keyboardInput?.keyChangedHandler = nil
++        for observer in observers { NotificationCenter.default.removeObserver(observer) }
++    }
++
++    @objc func releaseKeys() {
++        for code in hardwareDown.sorted() where touchDown[code] == nil { _ = send(code, false) }
++        hardwareDown.removeAll()
++        state.reset()
++        mux.reset()
++        shortcuts.reset()
++        compatibilityOptionHeld = false
++    }
++
++    private func rebind() {
++        keyboard?.keyboardInput?.keyChangedHandler = nil
++        keyboard = nil
++        releaseKeys()
++        guard active, routesHardware else { return }
++        keyboard = GCKeyboard.coalesced
++        keyboard?.handlerQueue = .main
++        keyboard?.keyboardInput?.keyChangedHandler = { [weak self] input, _, code, pressed in
++            guard let self, self.keyboard?.keyboardInput === input else { return }
++            self.receive(UInt32(clamping: code.rawValue), pressed: pressed, source: .gameController)
++        }
++    }
++
++    private func outputUsage(_ usage: UInt32) -> UInt32 {
++        guard !windows, enabled(.optionWin) else { return usage }
++        switch usage {
++        case 226: return 227
++        case 230: return 231
++        default: return usage
++        }
++    }
++
++    private func emit(_ packets: [HardwareKeyPacket]) {
++        let languageTap = packets.suffix(2).elementsEqual([
++            .init(code: 230, pressed: true), .init(code: 230, pressed: false)
++        ])
++        if languageTap { releaseTouchModifiers() }
++        let transitions = languageTap ? packets.dropLast(2) : packets[...]
++        for packet in transitions {
++            let code = outputUsage(packet.code)
++            if packet.pressed {
++                guard !hardwareDown.contains(code) else { continue }
++                if touchDown[code] == nil && !send(code, true) { continue }
++                hardwareDown.insert(code)
++            } else {
++                guard hardwareDown.remove(code) != nil else { continue }
++                if touchDown[code] == nil { _ = send(code, false) }
++            }
++            outgoingCount += 1
++            lastPacket = .init(code: code, pressed: packet.pressed)
++        }
++        if languageTap {
++            for pressed in [true, false] where send(230, pressed) {
++                outgoingCount += 1
++                lastPacket = .init(code: 230, pressed: pressed)
++            }
++        }
++    }
++
++    @objc func sendTouchKey(_ usage: UInt32, pressed: Bool) -> Bool {
++        guard active else { return false }
++        if usage == 144 {
++            if pressed { sendHangul() }
++            return true
++        }
++        let count = touchDown[usage, default: 0]
++        if pressed {
++            if count == 0 && !hardwareDown.contains(usage) && !send(usage, true) { return false }
++            touchDown[usage] = count + 1
++        } else if count > 1 {
++            touchDown[usage] = count - 1
++        } else if count == 1 {
++            touchDown.removeValue(forKey: usage)
++            if !hardwareDown.contains(usage) { _ = send(usage, false) }
++        }
++        return true
++    }
++
++    @objc func sendHangul() {
++        guard active else { return }
++        emit(state.pulseHangul(raw: 144))
++        // The on-screen action has no physical key-up.
++        _ = state.transition(raw: 144, pressed: false, capsToHangul: false)
++    }
++
++    private func mapped(_ raw: UInt32) -> UInt32? {
++        WindowsHardwareKeyState.mappedCode(raw, capsToHangul: windows && enabled(.caps),
++                                          escapeAsOption: windows && enabled(.escapeAlt))
++    }
++
++    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
++
++    private func receive(_ raw: UInt32, pressed: Bool, source: HardwareKeySource) {
++        guard active, routesHardware, let code = mapped(raw) else { return }
++        sourceCount[source, default: 0] += 1
++        lastUsage = raw
++        guard mux.accept(code: code, pressed: pressed, source: source, at: now) else { return }
++        if raw == 41, code == 226 { compatibilityOptionHeld = pressed }
++        if code == 226, !pressed { compatibilityOptionHeld = false }
++        if windows, pressed, code == 16, state.controlAltOnly, let nextDisplay {
++            emit(state.consumeShortcut(raw: code))
++            if shortcuts.allow(.nextDisplay, source: .raw, at: now) { nextDisplay() }
++            return
++        }
++        if windows, pressed, code == 43, state.altOnly,
++           !shortcuts.allow(.altTab, source: .raw, at: now) {
++            emit(state.consumeShortcut(raw: code))
++            return
++        }
++        let useControlSpace = windows && enabled(.controlSpace)
++        if pressed, code == 44, useControlSpace, state.controlSpaceReady,
++           !shortcuts.allow(.hangul, source: .raw, at: now) {
++            emit(state.consumeShortcut(raw: code))
++            return
++        }
++        emit(state.transition(raw: code, pressed: pressed, capsToHangul: false,
++                              controlSpaceToHangul: useControlSpace))
++    }
++
++    @objc(handlePresses:pressed:)
++    func handlePresses(_ presses: Set<UIPress>, pressed: Bool) -> Set<UIPress> {
++        guard active, routesHardware else { return [] }
++        let keys = presses.compactMap { press -> (UIPress, UIKey, UInt32, UInt32)? in
++            guard let key = press.key else { return nil }
++            let raw = UInt32(clamping: key.keyCode.rawValue)
++            guard let code = mapped(raw) else { return nil }
++            return (press, key, raw, code)
++        }.sorted {
++            let left = (224...231).contains($0.3)
++            let right = (224...231).contains($1.3)
++            return left != right ? left : $0.2 < $1.2
++        }
++        for (_, key, raw, code) in keys {
++            if !(224...231).contains(code) {
++                let flags: [(UInt32, UIKeyModifierFlags)] = [(224, .control), (225, .shift),
++                                                            (226, .alternate), (227, .command)]
++                let observed = flags.compactMap { left, flag -> UInt32? in
++                    let physicallyHeld = [left, left + 4].contains {
++                        keyboard?.keyboardInput?.button(forKeyCode: GCKeyCode(rawValue: Int($0)))?.isPressed == true
++                    }
++                    return physicallyHeld || key.modifierFlags.contains(flag) ||
++                        (left == 226 && compatibilityOptionHeld) ? left : nil
++                }
++                emit(state.reconcileModifiers(Set(observed)))
++            }
++            receive(raw, pressed: pressed, source: .uiKit)
++        }
++        return Set(keys.map { $0.0 })
++    }
++
++    @objc func shortcutCommands() -> [UIKeyCommand] {
++        guard active, windows else { return [] }
++        var commands = [UIKeyCommand(input: "\t", modifierFlags: .alternate, action: NSSelectorFromString("windowsAltTab:"))]
++        if enabled(.controlSpace) {
++            commands.append(UIKeyCommand(input: " ", modifierFlags: .control, action: NSSelectorFromString("windowsHangul:")))
++        }
++        if nextDisplay != nil {
++            commands.append(UIKeyCommand(input: "m", modifierFlags: [.control, .alternate],
++                                         action: NSSelectorFromString("windowsNextDisplay:")))
++        }
++        for command in commands { command.wantsPriorityOverSystemBehavior = true }
++        return commands
++    }
++
++    @objc func altTabCommand() {
++        guard active, windows else { return }
++        let newTap = shortcuts.allow(.altTab, source: .command, at: now)
++        emit(state.consumeShortcut(raw: 43))
++        if newTap { sendAltTab() }
++    }
++
++    @objc func sendAltTab() {
++        guard active else { return }
++        if sendTouchKey(226, pressed: true) {
++            _ = sendTouchKey(43, pressed: true)
++            _ = sendTouchKey(43, pressed: false)
++            _ = sendTouchKey(226, pressed: false)
++        }
++    }
++
++    private func releaseTouchModifiers() {
++        for code in touchDown.keys.sorted() where (224...231).contains(code) {
++            touchDown.removeValue(forKey: code)
++            if !hardwareDown.contains(code) { _ = send(code, false) }
++        }
++    }
++
++    @objc func hangulCommand() {
++        guard active, windows, enabled(.controlSpace),
++              shortcuts.allow(.hangul, source: .command, at: now) else { return }
++        emit(state.reconcileModifiers([224]))
++        emit(state.pulseHangul(raw: 44))
++        // A command can be the only delivered event for Space.
++        if state.held[44] == 0 { _ = state.transition(raw: 44, pressed: false, capsToHangul: false) }
++    }
++
++    @objc func nextDisplayCommand() {
++        guard active, windows, let nextDisplay,
++              shortcuts.allow(.nextDisplay, source: .command, at: now) else { return }
++        emit(state.consumeShortcut(raw: 16))
++        if state.held[16] == 0 { _ = state.transition(raw: 16, pressed: false, capsToHangul: false) }
++        nextDisplay()
++    }
++
++    @objc(settingsMenuWithRefresh:diagnostics:)
++    func settingsMenu(refresh: @escaping () -> Void, diagnostics: @escaping () -> Void) -> UIMenu {
++        func toggle(_ key: Preference, _ title: String, available: Bool = true) -> UIAction {
++            UIAction(title: title, attributes: available ? [] : .disabled, state: enabled(key) ? .on : .off) { [weak self] _ in
++                guard let self else { return }
++                self.releaseKeys()
++                self.defaults.set(!self.enabled(key), forKey: key.rawValue)
++                self.rebind()
++                refresh()
++            }
++        }
++        return UIMenu(title: "키보드 설정", children: [
++            toggle(.windows, "Windows 외장 키보드"),
++            toggle(.caps, "Caps Lock → 한/영", available: windows),
++            toggle(.controlSpace, "Control+Space → 한/영", available: windows),
++            toggle(.escapeAlt, "HID 41 (물리 Esc) → Alt", available: windows),
++            toggle(.optionWin, "Option → Win", available: !windows),
++            UIAction(title: "키 입력 진단") { _ in diagnostics() }
++        ])
++    }
++
++    @objc func diagnosticSummary() -> String {
++        let last = lastUsage.map(String.init) ?? "—"
++        let packet = lastPacket.map { "HID \($0.code) \($0.pressed ? "↓" : "↑")" } ?? "—"
++        return "GC: \(sourceCount[.gameController, default: 0]) / UIKit: \(sourceCount[.uiKit, default: 0])\n전송: \(outgoingCount) / 최근 입력: \(last)\n최근 전송: \(packet)"
++    }
++}
+diff --git a/Limelight/Input/WindowsKeyboardState.swift b/Limelight/Input/WindowsKeyboardState.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..159ba0f941153f93c3c7af0c8835c721743e66d4
+--- /dev/null
++++ b/Limelight/Input/WindowsKeyboardState.swift
+@@ -0,0 +1,138 @@
++// Hardware key state and event deduplication adapted from hun-park/OpenParsec.
++// Distributed under the GNU General Public License, version 3.
++import Foundation
++
++struct HardwareKeyPacket: Equatable {
++	var code: UInt32
++	var pressed: Bool
++}
++
++// Same HID usages on iPad and Windows for Ctrl/Option/Command. Store the
++// key-down mapping so a setting change cannot orphan a different key on key-up.
++struct WindowsHardwareKeyState {
++	private(set) var held: [UInt32: UInt32] = [:]
++	static func mappedCode(_ raw: UInt32, capsToHangul: Bool, escapeAsOption: Bool = false) -> UInt32? {
++		guard (4...231).contains(raw) else { return nil }
++		if raw == 41 && escapeAsOption { return 226 }
++		return raw == 57 && capsToHangul ? 144 : raw
++	}
++	mutating func transition(raw: UInt32, pressed: Bool, capsToHangul: Bool, controlSpaceToHangul: Bool = false) -> [HardwareKeyPacket] {
++		if pressed {
++			guard held[raw] == nil, let code = Self.mappedCode(raw, capsToHangul: capsToHangul) else { return [] }
++			if code == 144 {
++				// 144 is a local semantic language usage, not the Windows packet.
++				// Korean Microsoft IME on a 101A host switches with Right Alt.
++				let languageAlreadyHeld = held.keys.contains { $0 == 144 || ($0 == 57 && capsToHangul) }
++				held[raw] = 0
++				return languageAlreadyHeld ? [] : pulseHangul(raw: raw)
++			}
++			if raw == 44, controlSpaceToHangul, controlSpaceReady {
++				// Consume Space until key-up. Pulse Hangul with Ctrl released on the
++				// host. Consume delayed Ctrl releases instead of re-holding Ctrl over
++				// the next typed letter (some Bluetooth keyboards delay modifier-up).
++				return pulseHangul(raw: raw)
++			}
++			held[raw] = code
++			// A dedicated LANG1 and remapped Caps Lock can share one host key.
++			return held.filter { $0.value == code }.count == 1 ? [.init(code: code, pressed: true)] : []
++		}
++		guard let code = held.removeValue(forKey: raw), code != 0, !held.values.contains(code) else { return [] }
++		return [.init(code: code, pressed: false)]
++	}
++	mutating func reconcileModifiers(_ activeLeftCodes: Set<UInt32>) -> [HardwareKeyPacket] {
++		var output: [HardwareKeyPacket] = []
++		for left in [UInt32(224), 225, 226, 227] {
++			let right = left + 4
++			if activeLeftCodes.contains(left) {
++				if held[left] == nil && held[right] == nil {
++					output += transition(raw: left, pressed: true, capsToHangul: false)
++				}
++			} else {
++				output += transition(raw: left, pressed: false, capsToHangul: false)
++				output += transition(raw: right, pressed: false, capsToHangul: false)
++			}
++		}
++		return output
++	}
++	var controlAltOnly: Bool {
++		let modifiers = held.filter { (224...231).contains($0.key) && $0.value != 0 }.map(\.key)
++		return modifiers.contains(where: { $0 == 224 || $0 == 228 })
++			&& modifiers.contains(where: { $0 == 226 || $0 == 230 })
++			&& modifiers.allSatisfy { [224, 228, 226, 230].contains($0) }
++	}
++	var controlSpaceReady: Bool {
++		held.contains(where: { ($0.key == 224 || $0.key == 228) && $0.value != 0 })
++			&& held.keys.allSatisfy { $0 == 224 || $0 == 228 }
++	}
++	var altOnly: Bool {
++		let modifiers = held.filter { (224...231).contains($0.key) && $0.value != 0 }.map(\.key)
++		return !modifiers.isEmpty && modifiers.allSatisfy { $0 == 226 || $0 == 230 }
++	}
++	mutating func consumeShortcut(raw: UInt32) -> [HardwareKeyPacket] {
++		var releases: [HardwareKeyPacket] = []
++		if let key = held[raw], key != 0 { releases.append(.init(code: key, pressed: false)) }
++		let modifiers = held.filter { (224...231).contains($0.key) && $0.value != 0 }.map(\.key).sorted()
++		for modifier in modifiers { held[modifier] = 0 }
++		held[raw] = 0
++		return releases + modifiers.map { .init(code: $0, pressed: false) }
++	}
++	mutating func pulseHangul(raw: UInt32) -> [HardwareKeyPacket] {
++		// Consume modifiers before the IME tap. Delayed Bluetooth releases or
++		// stale UIKit flags must not turn it into Ctrl+Alt or shift later text.
++		consumeShortcut(raw: raw) + [.init(code: 230, pressed: true), .init(code: 230, pressed: false)]
++	}
++	mutating func reset() { held.removeAll() }
++	static func repeats(_ code: UInt32) -> Bool { code < 224 && code != 57 && code != 144 && code != 145 }
++}
++
++enum HardwareKeySource: Hashable { case gameController, uiKit }
++
++enum HardwareShortcut: Hashable { case altTab, hangul, nextDisplay }
++enum HardwareShortcutSource: Hashable { case raw, command }
++struct HardwareShortcutGate {
++	private var last: [HardwareShortcut: [HardwareShortcutSource: TimeInterval]] = [:]
++	mutating func allow(_ shortcut: HardwareShortcut, source: HardwareShortcutSource, at now: TimeInterval) -> Bool {
++		let other: HardwareShortcutSource = source == .raw ? .command : .raw
++		if let time = last[shortcut]?[other], now >= time, now - time <= 0.08 { return false }
++		last[shortcut, default: [:]][source] = now
++		return true
++	}
++	mutating func reset() { last.removeAll() }
++}
++
++// Availability of GCKeyboard is not evidence of key delivery. Accept the first
++// actual source per press and deduplicate mirrored events from the other source.
++struct HardwareInputMux {
++	private var owners: [UInt32: HardwareKeySource] = [:]
++	private var pendingUps: [UInt32: Set<HardwareKeySource>] = [:]
++	private var staleUps: [UInt32: Set<HardwareKeySource>] = [:]
++	private var completed: [UInt32: (source: HardwareKeySource, time: TimeInterval)] = [:]
++	private var suppressed: [UInt32: Set<HardwareKeySource>] = [:]
++	mutating func accept(code: UInt32, pressed: Bool, source: HardwareKeySource, at now: TimeInterval) -> Bool {
++		if pressed {
++			if suppressed[code]?.contains(source) == true { return false }
++			staleUps[code]?.remove(source)
++			if owners[code] != nil {
++				pendingUps[code, default: []].insert(source)
++				return false
++			}
++			if let last = completed[code], last.source != source, now >= last.time, now - last.time <= 0.03 {
++				suppressed[code, default: []].insert(source)
++				return false
++			}
++			owners[code] = source
++			pendingUps[code] = [source]
++			return true
++		}
++		if suppressed[code]?.remove(source) != nil { return false }
++		if staleUps[code]?.remove(source) != nil { return false }
++		guard let owner = owners.removeValue(forKey: code) else { return false }
++		let remaining = (pendingUps.removeValue(forKey: code) ?? []).subtracting([source])
++		staleUps[code, default: []].formUnion(remaining)
++		completed[code] = (owner, now)
++		return true
++	}
++	mutating func reset() {
++		owners.removeAll(); pendingUps.removeAll(); staleUps.removeAll(); completed.removeAll(); suppressed.removeAll()
++	}
++}
+diff --git a/Limelight/Input/WindowsQuickKeys.swift b/Limelight/Input/WindowsQuickKeys.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6670f44b49e408abef115b1a15700a34b164dd4
+--- /dev/null
++++ b/Limelight/Input/WindowsQuickKeys.swift
+@@ -0,0 +1,273 @@
++import UIKit
++
++@objc final class WindowsQuickKeys: NSObject {
++    private struct Placement: Codable {
++        var x: CGFloat
++        var y: CGFloat
++        var size: CGFloat = 64
++        var opacity: CGFloat = 0.8
++    }
++
++    private struct Profile: Codable {
++        var keys: [UInt32] = [41, 22, 44, 144]
++        var portrait: [UInt32: Placement] = [:]
++        var landscape: [UInt32: Placement] = [:]
++    }
++
++    private static let titles: [(UInt32, String)] = {
++        var keys: [(UInt32, String)] = [
++            (41, "Esc"), (44, "Space"), (144, "한/영"), (40, "Enter"), (43, "Tab"), (42, "Backspace"),
++            (76, "Del"), (80, "←"), (82, "↑"), (81, "↓"), (79, "→"),
++            (224, "Ctrl"), (225, "Shift"), (226, "Alt"), (227, "Win")
++        ]
++        keys += Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").enumerated().map { (UInt32($0.offset + 4), String($0.element)) }
++        keys += Array("1234567890").enumerated().map { (UInt32($0.offset + 30), String($0.element)) }
++        keys += (1...12).map { (UInt32($0 + 57), "F\($0)") }
++        return keys
++    }()
++
++    private let defaults = UserDefaults.standard
++    private let keyboard: WindowsHardwareKeyboard
++    private weak var view: UIView?
++    private var buttons: [UIButton] = []
++    private var held: Set<UInt32> = []
++    private var profile = Profile()
++    private var active = false
++    private var editing = false
++    private var landscape = false
++    private var visible: Bool { defaults.bool(forKey: "showWindowsQuickKeys") }
++    private var desktop: Bool { defaults.bool(forKey: "desktopWindowsQuickKeys") }
++    private var haptics: Bool { defaults.bool(forKey: "windowsQuickKeyHaptics") }
++    private var profileKey: String { desktop ? "desktopWindowsKeys" : "gameWindowsKeys" }
++    private let feedback = UISelectionFeedbackGenerator()
++
++    @objc(initWithView:keyboard:)
++    init(view: UIView, keyboard: WindowsHardwareKeyboard) {
++        self.view = view
++        self.keyboard = keyboard
++        super.init()
++        defaults.register(defaults: ["showWindowsQuickKeys": true, "windowsQuickKeyHaptics": true])
++        loadProfile()
++    }
++
++    private func loadProfile() {
++        profile = defaults.data(forKey: profileKey).flatMap { try? JSONDecoder().decode(Profile.self, from: $0) } ?? Profile()
++    }
++
++    private func saveProfile() {
++        if let data = try? JSONEncoder().encode(profile) { defaults.set(data, forKey: profileKey) }
++    }
++
++    @objc func setActive(_ value: Bool) {
++        releaseKeys()
++        active = value
++        if !active { editing = false }
++        rebuild()
++    }
++
++    private var availableFrame: CGRect {
++        guard let view else { return .zero }
++        return view.safeAreaLayoutGuide.layoutFrame.inset(by: UIEdgeInsets(top: 12, left: 12, bottom: 64, right: 12))
++    }
++
++    private func title(_ usage: UInt32) -> String {
++        Self.titles.first { $0.0 == usage }?.1 ?? ""
++    }
++
++    private func placement(for index: Int, usage: UInt32) -> Placement {
++        let stored = landscape ? profile.landscape[usage] : profile.portrait[usage]
++        return stored ?? Placement(x: index >= 5 ? 0.72 : 1, y: 0.12 + CGFloat(index % 5) * 0.18)
++    }
++
++    private func save(_ position: Placement, for usage: UInt32) {
++        if landscape { profile.landscape[usage] = position }
++        else { profile.portrait[usage] = position }
++        saveProfile()
++    }
++
++    @objc func layout() {
++        guard let view else { return }
++        let isLandscape = view.bounds.width > view.bounds.height
++        if landscape != isLandscape {
++            releaseKeys()
++            landscape = isLandscape
++        }
++        let frame = availableFrame
++        guard frame.width > 0, frame.height > 0 else { return }
++        for (index, button) in buttons.enumerated() {
++            let position = placement(for: index, usage: UInt32(button.tag))
++            let width = min(position.size, frame.width)
++            let height = min(max(44, position.size * 0.72), frame.height)
++            button.frame = CGRect(x: frame.minX + position.x * (frame.width - width),
++                                  y: frame.minY + position.y * (frame.height - height),
++                                  width: width, height: height)
++            button.alpha = position.opacity
++        }
++    }
++
++    private func rebuild() {
++        releaseKeys()
++        for button in buttons { button.removeFromSuperview() }
++        buttons.removeAll()
++        guard active, visible, let view else { return }
++        for usage in profile.keys {
++            let button = UIButton(type: .system)
++            button.tag = Int(usage)
++            button.setTitle(title(usage), for: .normal)
++            button.tintColor = .white
++            button.backgroundColor = UIColor.black.withAlphaComponent(0.75)
++            button.layer.cornerRadius = 12
++            button.layer.borderWidth = editing ? 1 : 0
++            button.layer.borderColor = UIColor.white.cgColor
++            button.titleLabel?.adjustsFontSizeToFitWidth = true
++            button.titleLabel?.minimumScaleFactor = 0.65
++            button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
++            if editing {
++                button.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(drag(_:))))
++                button.menu = editMenu(for: usage)
++                button.showsMenuAsPrimaryAction = true
++            } else {
++                button.addTarget(self, action: #selector(keyDown(_:)), for: .touchDown)
++                button.addTarget(self, action: #selector(keyUp(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
++                button.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "누르기") { [weak self, weak button] _ in
++                    guard let self, let button else { return false }
++                    self.keyDown(button)
++                    self.keyUp(button)
++                    return true
++                }]
++            }
++            view.addSubview(button)
++            buttons.append(button)
++        }
++        layout()
++    }
++
++    @objc private func keyDown(_ button: UIButton) {
++        let usage = UInt32(button.tag)
++        guard active, !editing, !held.contains(usage), keyboard.sendTouchKey(usage, pressed: true) else { return }
++        held.insert(usage)
++        if haptics { feedback.selectionChanged() }
++        button.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.8)
++    }
++
++    @objc private func keyUp(_ button: UIButton) {
++        let usage = UInt32(button.tag)
++        guard held.remove(usage) != nil else { return }
++        _ = keyboard.sendTouchKey(usage, pressed: false)
++        button.backgroundColor = UIColor.black.withAlphaComponent(0.75)
++    }
++
++    private func releaseKeys() {
++        for button in buttons { keyUp(button) }
++    }
++
++    @objc private func drag(_ gesture: UIPanGestureRecognizer) {
++        guard let button = gesture.view as? UIButton, let view,
++              let index = buttons.firstIndex(of: button) else { return }
++        let usage = UInt32(button.tag)
++        let offset = gesture.translation(in: view)
++        gesture.setTranslation(.zero, in: view)
++        let frame = availableFrame
++        let origin = button.frame.origin
++        var position = placement(for: index, usage: usage)
++        if frame.width > button.frame.width {
++            position.x = min(1, max(0, (origin.x + offset.x - frame.minX) / (frame.width - button.frame.width)))
++        }
++        if frame.height > button.frame.height {
++            position.y = min(1, max(0, (origin.y + offset.y - frame.minY) / (frame.height - button.frame.height)))
++        }
++        if landscape { profile.landscape[usage] = position }
++        else { profile.portrait[usage] = position }
++        layout()
++        if gesture.state != .changed { saveProfile() }
++    }
++
++    private func keyChoices(replacing usage: UInt32? = nil) -> [UIMenuElement] {
++        Self.titles.filter { !profile.keys.contains($0.0) }.map { code, name in
++            UIAction(title: name) { [weak self] _ in
++                guard let self else { return }
++                if let usage, let index = self.profile.keys.firstIndex(of: usage) {
++                    self.profile.keys[index] = code
++                    self.profile.portrait[code] = self.profile.portrait.removeValue(forKey: usage)
++                    self.profile.landscape[code] = self.profile.landscape.removeValue(forKey: usage)
++                } else if self.profile.keys.count < 12 {
++                    self.profile.keys.append(code)
++                }
++                self.saveProfile()
++                self.rebuild()
++            }
++        }
++    }
++
++    private func changePlacement(_ usage: UInt32, _ change: (inout Placement) -> Void) {
++        guard let index = profile.keys.firstIndex(of: usage) else { return }
++        var position = placement(for: index, usage: usage)
++        change(&position)
++        save(position, for: usage)
++        layout()
++    }
++
++    private func editMenu(for usage: UInt32) -> UIMenu {
++        let sizes = [44, 52, 64, 76, 88].map { size in
++            UIAction(title: "\(size) pt") { [weak self] _ in self?.changePlacement(usage) { $0.size = CGFloat(size) } }
++        }
++        let opacities = [25, 50, 75, 80, 100].map { percentage in
++            UIAction(title: "\(percentage)%") { [weak self] _ in self?.changePlacement(usage) { $0.opacity = CGFloat(percentage) / 100 } }
++        }
++        return UIMenu(title: title(usage), children: [
++            UIMenu(title: "키 변경", children: keyChoices(replacing: usage)),
++            UIMenu(title: "크기", children: sizes),
++            UIMenu(title: "불투명도", children: opacities),
++            UIAction(title: "삭제", attributes: profile.keys.count == 1 ? [.destructive, .disabled] : .destructive) { [weak self] _ in
++                guard let self, self.profile.keys.count > 1 else { return }
++                self.profile.keys.removeAll { $0 == usage }
++                self.profile.portrait.removeValue(forKey: usage)
++                self.profile.landscape.removeValue(forKey: usage)
++                self.saveProfile()
++                self.rebuild()
++            }
++        ])
++    }
++
++    @objc func menu() -> UIMenu {
++        var items: [UIMenuElement] = [
++            UIAction(title: "화면 키 표시", state: visible ? .on : .off) { [weak self] _ in
++                guard let self else { return }
++                self.defaults.set(!self.visible, forKey: "showWindowsQuickKeys")
++                self.editing = false
++                self.rebuild()
++            },
++            UIMenu(title: "키 프로필", children: [false, true].map { desktop in
++                UIAction(title: desktop ? "PC" : "게임", state: self.desktop == desktop ? .on : .off) { [weak self] _ in
++                    guard let self, self.desktop != desktop else { return }
++                    self.defaults.set(desktop, forKey: "desktopWindowsQuickKeys")
++                    self.loadProfile()
++                    self.rebuild()
++                }
++            }),
++            UIAction(title: editing ? "편집 완료" : "화면 키 편집", attributes: visible ? [] : .disabled) { [weak self] _ in
++                guard let self else { return }
++                self.editing.toggle()
++                self.keyboard.releaseKeys()
++                self.rebuild()
++            },
++            UIAction(title: "키 진동", state: haptics ? .on : .off) { [weak self] _ in
++                guard let self else { return }
++                self.defaults.set(!self.haptics, forKey: "windowsQuickKeyHaptics")
++            }
++        ]
++        if editing {
++            if profile.keys.count < 12 {
++                items.append(UIMenu(title: "키 추가", children: keyChoices()))
++            }
++            items.append(UIAction(title: "현재 방향의 배치 초기화") { [weak self] _ in
++                guard let self else { return }
++                if self.landscape { self.profile.landscape.removeAll() }
++                else { self.profile.portrait.removeAll() }
++                self.saveProfile()
++                self.layout()
++            })
++        }
++        return UIMenu(title: "화면 키", children: items)
++    }
++}
 diff --git a/Limelight/ViewControllers/StreamFrameViewController.m b/Limelight/ViewControllers/StreamFrameViewController.m
-index a4c8f34..7b72dd9 100644
+index a4c8f344868e24a47a798a9925ce887f8ef465e6..65fac512ad2718ef2f75d47c467f7f31c7999560 100644
 --- a/Limelight/ViewControllers/StreamFrameViewController.m
 +++ b/Limelight/ViewControllers/StreamFrameViewController.m
-@@ -50,6 +50,7 @@
+@@ -50,6 +50,13 @@
      
  #if !TARGET_OS_TV
      UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
 +    UIButton *_displayButton;
++    UIButton *_keyboardButton;
++    WindowsQuickKeys *_quickKeys;
++    UILabel *_keyDiagnostics;
++    NSTimer *_keyDiagnosticsTimer;
++    BOOL _streamKeyboardConnected;
++    short _selectedDisplayKey;
  #endif
  }
  
-@@ -306,6 +307,9 @@
+@@ -62,6 +69,13 @@
+ #endif
+ }
+ 
++#if !TARGET_OS_TV
++- (void)viewDidLayoutSubviews {
++    [super viewDidLayoutSubviews];
++    [_quickKeys layout];
++}
++#endif
++
+ #if TARGET_OS_TV
+ - (void)controllerPauseButtonPressed:(id)sender { }
+ - (void)controllerPauseButtonDoublePressed:(id)sender {
+@@ -218,6 +232,11 @@
+ - (void)willMoveToParentViewController:(UIViewController *)parent {
+     // Only cleanup when we're being destroyed
+     if (parent == nil) {
++#if !TARGET_OS_TV
++        _streamKeyboardConnected = NO;
++        [self updateKeyboardActivity];
++        [_keyDiagnosticsTimer invalidate];
++#endif
+         [_controllerSupport cleanup];
+         [UIApplication sharedApplication].idleTimerDisabled = NO;
+         [_streamMan stopStream];
+@@ -306,6 +325,12 @@
  }
  
  - (void) returnToMainFrame {
 +#if !TARGET_OS_TV
 +    _displayButton.enabled = NO;
++    _streamKeyboardConnected = NO;
++    [self updateKeyboardActivity];
++    [_keyDiagnosticsTimer invalidate];
 +#endif
      // Reset display mode back to default
      [self updatePreferredDisplayMode:NO];
      
-@@ -367,6 +371,62 @@
+@@ -322,6 +347,7 @@
+     }
+     
+ #if !TARGET_OS_TV
++    [self setKeyboardStreamingActive:NO];
+     // Terminate the stream if the app is inactive for 60 seconds
+     Log(LOG_I, @"Starting inactivity termination timer");
+     _inactivityTimer = [NSTimer scheduledTimerWithTimeInterval:60
+@@ -341,6 +367,9 @@
+ }
+ 
+ - (void)applicationDidBecomeActive:(NSNotification *)notification {
++#if !TARGET_OS_TV
++    [self updateKeyboardActivity];
++#endif
+     // Stop the background timer, since we're foregrounded again
+     if (_inactivityTimer != nil) {
+         Log(LOG_I, @"Stopping inactivity timer after becoming active again");
+@@ -367,6 +396,172 @@
      [self returnToMainFrame];
  }
  
 +#if !TARGET_OS_TV
++- (void)updateKeyboardActivity {
++    [self setKeyboardStreamingActive:_streamKeyboardConnected &&
++        UIApplication.sharedApplication.applicationState == UIApplicationStateActive];
++}
++
++- (void)setKeyboardStreamingActive:(BOOL)active {
++    if (active) {
++        [_streamView setStreamKeyboardActive:YES];
++        [_quickKeys setActive:YES];
++    } else {
++        [_quickKeys setActive:NO];
++        [_streamView setStreamKeyboardActive:NO];
++    }
++    _keyboardButton.enabled = active;
++    _displayButton.enabled = active;
++    _keyDiagnostics.hidden = !active;
++}
++
++- (void)toggleKeyboardDiagnostics {
++    if (_keyDiagnosticsTimer) {
++        [_keyDiagnosticsTimer invalidate];
++        _keyDiagnosticsTimer = nil;
++        [_keyDiagnostics removeFromSuperview];
++        _keyDiagnostics = nil;
++        return;
++    }
++    _keyDiagnostics = [[UILabel alloc] init];
++    _keyDiagnostics.translatesAutoresizingMaskIntoConstraints = NO;
++    _keyDiagnostics.userInteractionEnabled = NO;
++    _keyDiagnostics.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
++    _keyDiagnostics.numberOfLines = 0;
++    _keyDiagnostics.textColor = UIColor.whiteColor;
++    _keyDiagnostics.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
++    [self.view addSubview:_keyDiagnostics];
++    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
++    [NSLayoutConstraint activateConstraints:@[
++        [_keyDiagnostics.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
++        [_keyDiagnostics.bottomAnchor constraintEqualToAnchor:_keyboardButton.topAnchor constant:-8],
++        [_keyDiagnostics.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-12],
++    ]];
++    _keyDiagnostics.text = [_streamView.hardwareKeyboard diagnosticSummary];
++    __weak typeof(self) weakSelf = self;
++    _keyDiagnosticsTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
++        typeof(self) controller = weakSelf;
++        if (controller && !controller->_keyDiagnostics.hidden) {
++            controller->_keyDiagnostics.text = [controller->_streamView.hardwareKeyboard diagnosticSummary];
++        }
++    }];
++}
++
++- (void)showStreamKeyboardControls {
++    if (_keyboardButton) {
++        return;
++    }
++    _quickKeys = [[WindowsQuickKeys alloc] initWithView:self.view keyboard:_streamView.hardwareKeyboard];
++    _keyboardButton = [UIButton buttonWithType:UIButtonTypeSystem];
++    _keyboardButton.translatesAutoresizingMaskIntoConstraints = NO;
++    _keyboardButton.tintColor = UIColor.whiteColor;
++    _keyboardButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
++    _keyboardButton.layer.cornerRadius = 22;
++    _keyboardButton.accessibilityLabel = @"키보드";
++    [_keyboardButton setImage:[UIImage systemImageNamed:@"keyboard"] forState:UIControlStateNormal];
++    __weak typeof(self) weakSelf = self;
++    UIDeferredMenuElement *menu = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
++        typeof(self) controller = weakSelf;
++        if (!controller) {
++            completion(@[]);
++            return;
++        }
++        WindowsHardwareKeyboard *keyboard = controller->_streamView.hardwareKeyboard;
++        UIAction *software = [UIAction actionWithTitle:@"화면 키보드" image:nil identifier:nil handler:^(UIAction *action) {
++            typeof(self) controller = weakSelf;
++            if (controller) {
++                [controller->_streamView toggleSoftwareKeyboard];
++            }
++        }];
++        UIAction *hangul = [UIAction actionWithTitle:@"한/영" image:nil identifier:nil handler:^(UIAction *action) {
++            [keyboard sendHangul];
++        }];
++        UIAction *altTab = [UIAction actionWithTitle:@"Alt+Tab" image:nil identifier:nil handler:^(UIAction *action) {
++            [keyboard sendAltTab];
++        }];
++        UIMenu *settings = [keyboard settingsMenuWithRefresh:^{
++            typeof(self) controller = weakSelf;
++            if (controller) {
++                [controller->_streamView refreshHardwareKeyCommands];
++            }
++        } diagnostics:^{ [weakSelf toggleKeyboardDiagnostics]; }];
++        completion(@[software, hangul, altTab, settings, [controller->_quickKeys menu]]);
++    }];
++    _keyboardButton.menu = [UIMenu menuWithChildren:@[menu]];
++    _keyboardButton.showsMenuAsPrimaryAction = YES;
++    [self.view addSubview:_keyboardButton];
++    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
++    [NSLayoutConstraint activateConstraints:@[
++        [_keyboardButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
++        [_keyboardButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
++        [_keyboardButton.widthAnchor constraintEqualToConstant:44],
++        [_keyboardButton.heightAnchor constraintEqualToConstant:44],
++    ]];
++}
++
 +- (void)requestSunshineDisplayWithKey:(short)functionKey {
 +    if (!_displayButton.enabled) {
 +        return;
 +    }
++    _selectedDisplayKey = functionKey;
 +
 +    // Sunshine recognizes the individual modifier key-down events before the function key.
 +    const short controlKey = 0x11;
@@ -67,6 +1648,13 @@ index a4c8f34..7b72dd9 100644
 +    _displayButton.layer.cornerRadius = 22;
 +    _displayButton.accessibilityLabel = NSLocalizedString(@"Switch Display", nil);
 +    [_displayButton setImage:[UIImage systemImageNamed:@"rectangle.on.rectangle"] forState:UIControlStateNormal];
++    _streamView.hardwareKeyboard.nextDisplay = ^{
++        typeof(self) controller = weakSelf;
++        if (controller) {
++            const short next = controller->_selectedDisplayKey == 0x70 ? 0x71 : 0x70;
++            [controller requestSunshineDisplayWithKey:next];
++        }
++    };
 +    _displayButton.menu = [UIMenu menuWithChildren:@[firstDisplay, secondDisplay]];
 +    _displayButton.showsMenuAsPrimaryAction = YES;
 +    [self.view addSubview:_displayButton];
@@ -83,23 +1671,71 @@ index a4c8f34..7b72dd9 100644
  - (void) connectionStarted {
      Log(LOG_I, @"Connection started");
      dispatch_async(dispatch_get_main_queue(), ^{
-@@ -378,6 +438,9 @@
+@@ -378,6 +573,12 @@
          [self->_streamView showOnScreenControls];
          
          [self->_controllerSupport connectionEstablished];
 +#if !TARGET_OS_TV
 +        [self showSunshineDisplayButton];
++        [self showStreamKeyboardControls];
++        self->_streamKeyboardConnected = YES;
++        [self updateKeyboardActivity];
 +#endif
          
          if (self->_settings.statsOverlay) {
              self->_statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f
-@@ -398,6 +461,9 @@
+@@ -398,6 +599,10 @@
      dispatch_async(dispatch_get_main_queue(), ^{
          // Allow the display to go to sleep now
          [UIApplication sharedApplication].idleTimerDisabled = NO;
 +#if !TARGET_OS_TV
-+        self->_displayButton.enabled = NO;
++        self->_streamKeyboardConnected = NO;
++        [self updateKeyboardActivity];
 +#endif
          
          NSString* title;
          NSString* message;
+diff --git a/Moonlight.xcodeproj/project.pbxproj b/Moonlight.xcodeproj/project.pbxproj
+index e686ec1290fafb10c2acdfb6020ca1a0d88f9006..cc6871d01cf1ad1c6abd3fe1bcd22d7b34b8be90 100644
+--- a/Moonlight.xcodeproj/project.pbxproj
++++ b/Moonlight.xcodeproj/project.pbxproj
+@@ -7,6 +7,9 @@
+ 	objects = {
+ 
+ /* Begin PBXBuildFile section */
++		810F3CBA74B24594AAA00101 /* WindowsHardwareKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 810F3CBA74B24594AAA00201 /* WindowsHardwareKeyboard.swift */; };
++		810F3CBA74B24594AAA00102 /* WindowsKeyboardState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 810F3CBA74B24594AAA00202 /* WindowsKeyboardState.swift */; };
++		810F3CBA74B24594AAA00103 /* WindowsQuickKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 810F3CBA74B24594AAA00203 /* WindowsQuickKeys.swift */; };
+ 		693B3A9B218638CD00982F7B /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 693B3A9A218638CD00982F7B /* Settings.bundle */; };
+ 		98181BE92791277400E43572 /* libSDL2.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98181BE82791275D00E43572 /* libSDL2.a */; };
+ 		98181BEB2791278F00E43572 /* libSDL2.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98181BEA2791278300E43572 /* libSDL2.a */; };
+@@ -170,6 +173,9 @@
+ /* End PBXContainerItemProxy section */
+ 
+ /* Begin PBXFileReference section */
++		810F3CBA74B24594AAA00201 /* WindowsHardwareKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowsHardwareKeyboard.swift; sourceTree = "<group>"; };
++		810F3CBA74B24594AAA00202 /* WindowsKeyboardState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowsKeyboardState.swift; sourceTree = "<group>"; };
++		810F3CBA74B24594AAA00203 /* WindowsQuickKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowsQuickKeys.swift; sourceTree = "<group>"; };
+ 		566E9D2B2770B23A00EF7BFE /* Moonlight v1.7.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "Moonlight v1.7.xcdatamodel"; sourceTree = "<group>"; };
+ 		693B3A9A218638CD00982F7B /* Settings.bundle */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.plug-in"; path = Settings.bundle; sourceTree = "<group>"; };
+ 		9803CCAB254F9EAF00EE185E /* ConnectionCallbacks.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ConnectionCallbacks.h; sourceTree = "<group>"; };
+@@ -508,6 +514,9 @@
+ 				FB4678EB1A50C40900377732 /* OnScreenControls.h */,
+ 				FB4678EC1A50C40900377732 /* OnScreenControls.m */,
+ 				FB1A674B2131E65900507771 /* KeyboardSupport.h */,
++				810F3CBA74B24594AAA00201 /* WindowsHardwareKeyboard.swift */,
++				810F3CBA74B24594AAA00202 /* WindowsKeyboardState.swift */,
++				810F3CBA74B24594AAA00203 /* WindowsQuickKeys.swift */,
+ 				FB1A674C2131E65900507771 /* KeyboardSupport.m */,
+ 				9897B6A0221260EF00966419 /* Controller.m */,
+ 				9897B6A32212610800966419 /* Controller.h */,
+@@ -925,6 +934,9 @@
+ 				FB4678ED1A50C40900377732 /* OnScreenControls.m in Sources */,
+ 				FB290D0019B2C406004C83CF /* main.m in Sources */,
+ 				9896219723D15C7000211983 /* X1Kit.swift in Sources */,
++				810F3CBA74B24594AAA00101 /* WindowsHardwareKeyboard.swift in Sources */,
++				810F3CBA74B24594AAA00102 /* WindowsKeyboardState.swift in Sources */,
++				810F3CBA74B24594AAA00103 /* WindowsQuickKeys.swift in Sources */,
+ 				FBD3494319FC9C04002D2A60 /* AppAssetManager.m in Sources */,
+ 				FB6549561A57907E001C8F39 /* DiscoveryWorker.m in Sources */,
+ 				FB89462A19F646E200339C8A /* ControllerSupport.m in Sources */,

@@ -21,7 +21,13 @@ jobs:
           git -C moonlight-ios apply --check ../moonlight-build/display-switch.patch
           git -C moonlight-ios apply ../moonlight-build/display-switch.patch
           cp moonlight-build/build-display-switch-ipa.sh moonlight-ios/BuildScripts/
+      - name: Test hardware keyboard state
+        run: |
+          swiftc moonlight-ios/Limelight/Input/WindowsKeyboardState.swift moonlight-build/Tests/main.swift -o "$RUNNER_TEMP/keyboard-tests"
+          "$RUNNER_TEMP/keyboard-tests"
       - name: Build unsigned IPA
+        env:
+          MOONLIGHT_BUILD_NUMBER: ${{ github.run_number }}
         run: |
           bash moonlight-ios/BuildScripts/build-display-switch-ipa.sh "$RUNNER_TEMP/ipa"
           cd "$RUNNER_TEMP/ipa"

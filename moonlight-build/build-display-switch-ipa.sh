@@ -21,6 +21,7 @@ ditto "$app" "$build_directory/Payload/Moonlight.app"
 plist="$build_directory/Payload/Moonlight.app/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.hunpark.moonlight.displays' "$plist"
 plutil -replace CFBundleDisplayName -string 'Moonlight Displays' "$plist"
+plutil -replace CFBundleVersion -string "${MOONLIGHT_BUILD_NUMBER:-2}" "$plist"
 
 (cd "$build_directory" && ditto -c -k --keepParent Payload Moonlight-Displays.ipa)
 unzip -tq "$build_directory/Moonlight-Displays.ipa"
