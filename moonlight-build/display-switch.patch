@@ -1,3 +1,34 @@
+diff --git a/Limelight/Input/AbsoluteTouchHandler.m b/Limelight/Input/AbsoluteTouchHandler.m
+index b9b8c59c4abae7651360196cb2fc64599687f494..f4af0472c92b563ce5bdacd7f0cc8ea56cd164ac 100644
+--- a/Limelight/Input/AbsoluteTouchHandler.m
++++ b/Limelight/Input/AbsoluteTouchHandler.m
+@@ -46,7 +46,7 @@
+ 
+ - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+     // Ignore touch down events with more than one finger
+-    if ([[event allTouches] count] > 1) {
++    if ([[event touchesForView:view] count] > 1) {
+         return;
+     }
+     
+@@ -76,7 +76,7 @@
+ 
+ - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
+     // Ignore touch move events with more than one finger
+-    if ([[event allTouches] count] > 1) {
++    if ([[event touchesForView:view] count] > 1) {
+         return;
+     }
+     
+@@ -95,7 +95,7 @@
+ 
+ - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
+     // Only fire this logic if all touches have ended
+-    if ([[event allTouches] count] == [touches count]) {
++    if ([[event touchesForView:view] count] == [touches count]) {
+         // Cancel the long press timer
+         [longPressTimer invalidate];
+         longPressTimer = nil;
 diff --git a/Limelight/Input/KeyboardInputField.h b/Limelight/Input/KeyboardInputField.h
 index eff86ebe99733af437586500981ba168e1bae1b0..52368907f31220e33b70bdbe99b8c48e962be868 100644
 --- a/Limelight/Input/KeyboardInputField.h
@@ -186,6 +217,72 @@ index f4b8f5a60cf22fc544797fc348e015097f50c2e0..d1edbfa3d4a57e9423dcf92f73196b80
  }
  
  + (struct KeyEvent)translateKeyEvent:(unichar)inputChar withModifierFlags:(UIKeyModifierFlags)modifierFlags {
+diff --git a/Limelight/Input/RelativeTouchHandler.m b/Limelight/Input/RelativeTouchHandler.m
+index 64d7da465d615d62b5dcdb9566353d86397a78a2..e6a3f4c9434fffb6aa6205f0bc1fc02c929f633c 100644
+--- a/Limelight/Input/RelativeTouchHandler.m
++++ b/Limelight/Input/RelativeTouchHandler.m
+@@ -60,9 +60,9 @@ static const int REFERENCE_HEIGHT = 720;
+ 
+ - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+     touchMoved = false;
+-    peakTouchCount = [[event allTouches] count];
+-    if ([[event allTouches] count] == 1) {
+-        UITouch *touch = [[event allTouches] anyObject];
++    peakTouchCount = [[event touchesForView:view] count];
++    if ([[event touchesForView:view] count] == 1) {
++        UITouch *touch = [[event touchesForView:view] anyObject];
+         originalLocation = touchLocation = [touch locationInView:view];
+         if (!isDragging) {
+             dragTimer = [NSTimer scheduledTimerWithTimeInterval:0.650
+@@ -72,17 +72,17 @@ static const int REFERENCE_HEIGHT = 720;
+                                                     repeats:NO];
+         }
+     }
+-    else if ([[event allTouches] count] == 2) {
+-        CGPoint firstLocation = [[[[event allTouches] allObjects] objectAtIndex:0] locationInView:view];
+-        CGPoint secondLocation = [[[[event allTouches] allObjects] objectAtIndex:1] locationInView:view];
++    else if ([[event touchesForView:view] count] == 2) {
++        CGPoint firstLocation = [[[[event touchesForView:view] allObjects] objectAtIndex:0] locationInView:view];
++        CGPoint secondLocation = [[[[event touchesForView:view] allObjects] objectAtIndex:1] locationInView:view];
+         
+         originalLocation = touchLocation = CGPointMake((firstLocation.x + secondLocation.x) / 2, (firstLocation.y + secondLocation.y) / 2);
+     }
+ }
+ 
+ - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
+-    if ([[event allTouches] count] == 1) {
+-        UITouch *touch = [[event allTouches] anyObject];
++    if ([[event touchesForView:view] count] == 1) {
++        UITouch *touch = [[event touchesForView:view] anyObject];
+         CGPoint currentLocation = [touch locationInView:view];
+         
+         if (touchLocation.x != currentLocation.x ||
+@@ -102,9 +102,9 @@ static const int REFERENCE_HEIGHT = 720;
+                 }
+             }
+         }
+-    } else if ([[event allTouches] count] == 2) {
+-        CGPoint firstLocation = [[[[event allTouches] allObjects] objectAtIndex:0] locationInView:view];
+-        CGPoint secondLocation = [[[[event allTouches] allObjects] objectAtIndex:1] locationInView:view];
++    } else if ([[event touchesForView:view] count] == 2) {
++        CGPoint firstLocation = [[[[event touchesForView:view] allObjects] objectAtIndex:0] locationInView:view];
++        CGPoint secondLocation = [[[[event touchesForView:view] allObjects] objectAtIndex:1] locationInView:view];
+         
+         CGPoint avgLocation = CGPointMake((firstLocation.x + secondLocation.x) / 2, (firstLocation.y + secondLocation.y) / 2);
+         if (touchLocation.y != avgLocation.y) {
+@@ -158,9 +158,9 @@ static const int REFERENCE_HEIGHT = 720;
+     // We we're moving from 2+ touches to 1. Synchronize the current position
+     // of the active finger so we don't jump unexpectedly on the next touchesMoved
+     // callback when finger 1 switches on us.
+-    if ([[event allTouches] count] - [touches count] == 1) {
+-        NSMutableSet *activeSet = [[NSMutableSet alloc] initWithCapacity:[[event allTouches] count]];
+-        [activeSet unionSet:[event allTouches]];
++    if ([[event touchesForView:view] count] - [touches count] == 1) {
++        NSMutableSet *activeSet = [[NSMutableSet alloc] initWithCapacity:[[event touchesForView:view] count]];
++        [activeSet unionSet:[event touchesForView:view]];
+         [activeSet minusSet:touches];
+         touchLocation = [[activeSet anyObject] locationInView:view];
+         
 diff --git a/Limelight/Input/StreamView.h b/Limelight/Input/StreamView.h
 index 9f500101a96d544c937436a8ea9c4537b607ffc8..6d6aeab42bcccf7f6b3ad9a8422f391e89aa498b 100644
 --- a/Limelight/Input/StreamView.h
