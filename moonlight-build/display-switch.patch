@@ -202,7 +202,7 @@ index 9f500101a96d544c937436a8ea9c4537b607ffc8..6d6aeab42bcccf7f6b3ad9a8422f391e
  
  @end
 diff --git a/Limelight/Input/StreamView.m b/Limelight/Input/StreamView.m
-index 7dedeb35edc2299a48ccd7d886c44871c68cc928..93f479894e3fad73504808110b22fb606aec9b77 100644
+index 7dedeb35edc2299a48ccd7d886c44871c68cc928..4f62df4d7ebd9ab97cf98019fbc7fdff5ef6b309 100644
 --- a/Limelight/Input/StreamView.m
 +++ b/Limelight/Input/StreamView.m
 @@ -21,8 +21,11 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
@@ -373,7 +373,7 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..93f479894e3fad73504808110b22fb60
 +}
 +
 +- (void)refreshHardwareKeyCommands {
-+    [self setNeedsUpdateOfKeyCommands];
++    [UIMenuSystem.mainSystem setNeedsRebuild];
 +}
 +
 +- (UIButton *)accessoryButton:(NSString *)title usage:(NSUInteger)usage {
@@ -1424,7 +1424,7 @@ index 0000000000000000000000000000000000000000..b6670f44b49e408abef115b1a15700a3
 +    }
 +}
 diff --git a/Limelight/ViewControllers/StreamFrameViewController.m b/Limelight/ViewControllers/StreamFrameViewController.m
-index a4c8f344868e24a47a798a9925ce887f8ef465e6..65fac512ad2718ef2f75d47c467f7f31c7999560 100644
+index a4c8f344868e24a47a798a9925ce887f8ef465e6..34f90d70e6adb45595c7c3169f56b3db8de109a5 100644
 --- a/Limelight/ViewControllers/StreamFrameViewController.m
 +++ b/Limelight/ViewControllers/StreamFrameViewController.m
 @@ -50,6 +50,13 @@
@@ -1684,17 +1684,21 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..65fac512ad2718ef2f75d47c467f7f31
          
          if (self->_settings.statsOverlay) {
              self->_statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f
-@@ -398,6 +599,10 @@
-     dispatch_async(dispatch_get_main_queue(), ^{
-         // Allow the display to go to sleep now
-         [UIApplication sharedApplication].idleTimerDisabled = NO;
+@@ -391,7 +592,13 @@
+ 
+ - (void)connectionTerminated:(int)errorCode {
+     Log(LOG_I, @"Connection terminated: %d", errorCode);
+-    
 +#if !TARGET_OS_TV
++    dispatch_async(dispatch_get_main_queue(), ^{
 +        self->_streamKeyboardConnected = NO;
 +        [self updateKeyboardActivity];
++    });
 +#endif
-         
-         NSString* title;
-         NSString* message;
++
+     unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
+     unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+     
 diff --git a/Moonlight.xcodeproj/project.pbxproj b/Moonlight.xcodeproj/project.pbxproj
 index e686ec1290fafb10c2acdfb6020ca1a0d88f9006..cc6871d01cf1ad1c6abd3fe1bcd22d7b34b8be90 100644
 --- a/Moonlight.xcodeproj/project.pbxproj
