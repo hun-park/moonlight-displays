@@ -1,0 +1,105 @@
+diff --git a/Limelight/ViewControllers/StreamFrameViewController.m b/Limelight/ViewControllers/StreamFrameViewController.m
+index a4c8f34..7b72dd9 100644
+--- a/Limelight/ViewControllers/StreamFrameViewController.m
++++ b/Limelight/ViewControllers/StreamFrameViewController.m
+@@ -50,6 +50,7 @@
+     
+ #if !TARGET_OS_TV
+     UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
++    UIButton *_displayButton;
+ #endif
+ }
+ 
+@@ -306,6 +307,9 @@
+ }
+ 
+ - (void) returnToMainFrame {
++#if !TARGET_OS_TV
++    _displayButton.enabled = NO;
++#endif
+     // Reset display mode back to default
+     [self updatePreferredDisplayMode:NO];
+     
+@@ -367,6 +371,62 @@
+     [self returnToMainFrame];
+ }
+ 
++#if !TARGET_OS_TV
++- (void)requestSunshineDisplayWithKey:(short)functionKey {
++    if (!_displayButton.enabled) {
++        return;
++    }
++
++    // Sunshine recognizes the individual modifier key-down events before the function key.
++    const short controlKey = 0x11;
++    const short altKey = 0x12;
++    const short shiftKey = 0x10;
++    LiSendKeyboardEvent(controlKey, KEY_ACTION_DOWN, 0);
++    LiSendKeyboardEvent(altKey, KEY_ACTION_DOWN, 0);
++    LiSendKeyboardEvent(shiftKey, KEY_ACTION_DOWN, 0);
++    LiSendKeyboardEvent(functionKey, KEY_ACTION_DOWN, 0);
++    LiSendKeyboardEvent(functionKey, KEY_ACTION_UP, 0);
++    LiSendKeyboardEvent(shiftKey, KEY_ACTION_UP, 0);
++    LiSendKeyboardEvent(altKey, KEY_ACTION_UP, 0);
++    LiSendKeyboardEvent(controlKey, KEY_ACTION_UP, 0);
++}
++
++- (void)showSunshineDisplayButton {
++    NSArray<NSString *> *version = [self.streamConfig.appVersion componentsSeparatedByString:@"."];
++    // Sunshine uses a negative fourth version component in the GameStream handshake.
++    if (version.count != 4 || version[3].intValue >= 0 || _displayButton != nil) {
++        return;
++    }
++
++    __weak typeof(self) weakSelf = self;
++    UIAction *firstDisplay = [UIAction actionWithTitle:NSLocalizedString(@"Display 1", nil)
++                                                 image:nil identifier:nil handler:^(__kindof UIAction *action) {
++        [weakSelf requestSunshineDisplayWithKey:0x70];
++    }];
++    UIAction *secondDisplay = [UIAction actionWithTitle:NSLocalizedString(@"Display 2", nil)
++                                                  image:nil identifier:nil handler:^(__kindof UIAction *action) {
++        [weakSelf requestSunshineDisplayWithKey:0x71];
++    }];
++    _displayButton = [UIButton buttonWithType:UIButtonTypeSystem];
++    _displayButton.translatesAutoresizingMaskIntoConstraints = NO;
++    _displayButton.tintColor = UIColor.whiteColor;
++    _displayButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
++    _displayButton.layer.cornerRadius = 22;
++    _displayButton.accessibilityLabel = NSLocalizedString(@"Switch Display", nil);
++    [_displayButton setImage:[UIImage systemImageNamed:@"rectangle.on.rectangle"] forState:UIControlStateNormal];
++    _displayButton.menu = [UIMenu menuWithChildren:@[firstDisplay, secondDisplay]];
++    _displayButton.showsMenuAsPrimaryAction = YES;
++    [self.view addSubview:_displayButton];
++    UILayoutGuide *safeArea = self.view.safeAreaLayoutGuide;
++    [NSLayoutConstraint activateConstraints:@[
++        [_displayButton.trailingAnchor constraintEqualToAnchor:safeArea.trailingAnchor constant:-12],
++        [_displayButton.bottomAnchor constraintEqualToAnchor:safeArea.bottomAnchor constant:-12],
++        [_displayButton.widthAnchor constraintEqualToConstant:44],
++        [_displayButton.heightAnchor constraintEqualToConstant:44],
++    ]];
++}
++#endif
++
+ - (void) connectionStarted {
+     Log(LOG_I, @"Connection started");
+     dispatch_async(dispatch_get_main_queue(), ^{
+@@ -378,6 +438,9 @@
+         [self->_streamView showOnScreenControls];
+         
+         [self->_controllerSupport connectionEstablished];
++#if !TARGET_OS_TV
++        [self showSunshineDisplayButton];
++#endif
+         
+         if (self->_settings.statsOverlay) {
+             self->_statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f
+@@ -398,6 +461,9 @@
+     dispatch_async(dispatch_get_main_queue(), ^{
+         // Allow the display to go to sleep now
+         [UIApplication sharedApplication].idleTimerDisabled = NO;
++#if !TARGET_OS_TV
++        self->_displayButton.enabled = NO;
++#endif
+         
+         NSString* title;
+         NSString* message;

@@ -1,0 +1,33 @@
+name: Build Moonlight Displays IPA
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out Moonlight iOS
+        run: |
+          git clone https://github.com/moonlight-stream/moonlight-ios.git moonlight-ios
+          git -C moonlight-ios checkout --detach 02dc9780496eeeac6d01c8bbdccb8b6fe71ef28a
+          git -C moonlight-ios submodule update --init --recursive
+          git -C moonlight-ios apply --check ../moonlight-build/display-switch.patch
+          git -C moonlight-ios apply ../moonlight-build/display-switch.patch
+          cp moonlight-build/build-display-switch-ipa.sh moonlight-ios/BuildScripts/
+      - name: Build unsigned IPA
+        run: |
+          bash moonlight-ios/BuildScripts/build-display-switch-ipa.sh "$RUNNER_TEMP/ipa"
+          cd "$RUNNER_TEMP/ipa"
+          shasum -a 256 Moonlight-Displays.ipa > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Moonlight-Displays-unsigned
+          path: ${{ runner.temp }}/ipa/
+          if-no-files-found: error
