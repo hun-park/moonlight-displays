@@ -2810,3 +2810,28 @@ index 169bb13..a797bf5 100644
      }
      else if (host.pairState == PairStatePaired) {
          [longClickAlert addAction:[UIAlertAction actionWithTitle:@"View All Apps" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+diff --git a/Limelight/Network/DiscoveryManager.m b/Limelight/Network/DiscoveryManager.m
+index a72df63..6806ef8 100644
+--- a/Limelight/Network/DiscoveryManager.m
++++ b/Limelight/Network/DiscoveryManager.m
+@@ -81,11 +81,17 @@
+     return NO;
+ }
+ 
+-// This ensures that only RFC 1918 IPv4 addresses can be passed to
+-// the Add PC dialog. This is required to comply with Apple App Store
+-// Guideline 4.2.7a.
++// Apply the LAN check for App Store builds unless a custom package
++// explicitly allows a specific remote hostname.
+ + (BOOL) isProhibitedAddress:(NSString*)address {
+ #ifdef ENABLE_APP_STORE_RESTRICTIONS
++#if !TARGET_OS_TV
++    NSString* allowedRemoteHost = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"MoonlightAllowedRemoteHost"];
++    if ([allowedRemoteHost isKindOfClass:[NSString class]] && allowedRemoteHost.length > 0 &&
++        [address.lowercaseString isEqualToString:allowedRemoteHost.lowercaseString]) {
++        return NO;
++    }
++#endif
+     struct addrinfo hints;
+     struct addrinfo* result;
+     int err;
