@@ -2593,7 +2593,7 @@ index 0000000000000000000000000000000000000000..333e1995afa5531a8b0d110ac2aeb331
 +
 +#endif
 diff --git a/Limelight/ViewControllers/StreamFrameViewController.m b/Limelight/ViewControllers/StreamFrameViewController.m
-index a4c8f344868e24a47a798a9925ce887f8ef465e6..d37f7f51eed2bbfb80a1e9a89bb3d6494fc07041 100644
+index a4c8f344868e24a47a798a9925ce887f8ef465e6..c262de7af4d8cfbcdb50492bcbc2d30dac631a32 100644
 --- a/Limelight/ViewControllers/StreamFrameViewController.m
 +++ b/Limelight/ViewControllers/StreamFrameViewController.m
 @@ -12,6 +12,7 @@
@@ -2762,7 +2762,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..d37f7f51eed2bbfb80a1e9a89bb3d649
      // Stop the background timer, since we're foregrounded again
      if (_inactivityTimer != nil) {
          Log(LOG_I, @"Stopping inactivity timer after becoming active again");
-@@ -367,6 +405,256 @@
+@@ -367,6 +405,259 @@
      [self returnToMainFrame];
  }
  
@@ -3003,7 +3003,10 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..d37f7f51eed2bbfb80a1e9a89bb3d649
 +            [controller requestSunshineDisplayWithKey:next];
 +        }
 +    };
-+    _displayButton.menu = [UIMenu menuWithChildren:@[firstDisplay, secondDisplay]];
++    NSString *videoRequest = [NSString stringWithFormat:@"영상 요청 %d×%d",
++                              self.streamConfig.width, self.streamConfig.height];
++    _displayButton.accessibilityValue = videoRequest;
++    _displayButton.menu = [UIMenu menuWithTitle:videoRequest children:@[firstDisplay, secondDisplay]];
 +    _displayButton.showsMenuAsPrimaryAction = YES;
 +    [self.view addSubview:_displayButton];
 +    UILayoutGuide *safeArea = self.view.safeAreaLayoutGuide;
@@ -3019,7 +3022,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..d37f7f51eed2bbfb80a1e9a89bb3d649
  - (void) connectionStarted {
      Log(LOG_I, @"Connection started");
      dispatch_async(dispatch_get_main_queue(), ^{
-@@ -378,20 +666,33 @@
+@@ -378,20 +669,33 @@
          [self->_streamView showOnScreenControls];
          
          [self->_controllerSupport connectionEstablished];
@@ -3055,7 +3058,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..d37f7f51eed2bbfb80a1e9a89bb3d649
      unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
      unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
      
-@@ -561,18 +862,23 @@
+@@ -561,18 +865,23 @@
  - (void)connectionStatusUpdate:(int)status {
      Log(LOG_W, @"Connection status update: %d", status);
  
@@ -3084,7 +3087,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..d37f7f51eed2bbfb80a1e9a89bb3d649
                  if (self->_streamConfig.bitRate > 5000) {
                      [self updateOverlayText:@"Slow connection to PC\nReduce your bitrate"];
                  }
-@@ -628,7 +934,7 @@
+@@ -628,7 +937,7 @@
  - (void)didReceiveMemoryWarning
  {
      [super didReceiveMemoryWarning];
@@ -3294,7 +3297,7 @@ index 1a79162da010cd3855d1f954c858e58bb97613d2..2db3daaa3b388a16ce4672c6ba7c0c13
  @property (strong, nonatomic) IBOutlet UISegmentedControl *framerateSelector;
  @property (strong, nonatomic) IBOutlet UISegmentedControl *resolutionSelector;
 diff --git a/Limelight/ViewControllers/SettingsViewController.m b/Limelight/ViewControllers/SettingsViewController.m
-index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..f5d60e63a0bfd226d080df45617094f2d74fc3bf 100644
+index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..2737b8d6337456139a88aa62a4cdf07bb293c40d 100644
 --- a/Limelight/ViewControllers/SettingsViewController.m
 +++ b/Limelight/ViewControllers/SettingsViewController.m
 @@ -9,6 +9,9 @@
@@ -3381,7 +3384,7 @@ index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..f5d60e63a0bfd226d080df45617094f2
      }
  
      // Disable codec selector segments for unsupported codecs
-@@ -261,9 +279,57 @@ BOOL isCustomResolution(CGSize res) {
+@@ -261,10 +279,90 @@ BOOL isCustomResolution(CGSize res) {
      [self.bitrateSlider setMaximumValue:(sizeof(bitrateTable) / sizeof(*bitrateTable)) - 1];
      [self.bitrateSlider setValue:[self getSliderValueForBitrate:_bitrate] animated:YES];
      [self.bitrateSlider addTarget:self action:@selector(bitrateSliderMoved) forControlEvents:UIControlEventValueChanged];
@@ -3395,8 +3398,8 @@ index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..f5d60e63a0bfd226d080df45617094f2
 +    [container addSubview:_qualityMenuButton];
 +    [self updateQualityProfileControls];
 +#else
-+    [self updateBitrateText];
-+    [self updateResolutionDisplayViewText];
+     [self updateBitrateText];
+     [self updateResolutionDisplayViewText];
 +#endif
 +}
 +
@@ -3405,12 +3408,11 @@ index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..f5d60e63a0bfd226d080df45617094f2
 +    _qualityProfile = profile;
 +    [NSUserDefaults.standardUserDefaults setInteger:profile forKey:@"moonlightQualityProfile"];
 +    [self updateQualityProfileControls];
-+}
-+
+ }
+ 
 +- (void)updateQualityProfileControls {
 +    BOOL manual = _qualityProfile == StreamQualityProfileManual;
-+    self.resolutionSelector.hidden = !manual;
-+    _qualityMenuButton.hidden = manual;
++    self.resolutionSelector.hidden = YES;
 +    self.framerateSelector.hidden = !manual;
 +    self.framerateLabel.hidden = !manual;
 +    self.bitrateSlider.hidden = !manual;
@@ -3424,22 +3426,107 @@ index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..f5d60e63a0bfd226d080df45617094f2
 +        [weakSelf setQualityProfile:StreamQualityProfileManual];
 +    }];
 +    advanced.state = manual ? UIMenuElementStateOn : UIMenuElementStateOff;
-+    _qualityMenuButton.menu = [UIMenu menuWithChildren:@[automatic, advanced]];
++    if (manual) {
++        NSMutableArray<UIMenuElement *> *choices = [NSMutableArray array];
++        NSInteger customIndex = self.resolutionSelector.numberOfSegments - 1;
++        for (NSInteger index = 0; index <= customIndex; index++) {
++            NSString *title = [self.resolutionSelector titleForSegmentAtIndex:index];
++            if (index == customIndex) {
++                title = @"직접 입력…";
++            } else if (index == 4) {
++                title = @"안전 영역 크기";
++            } else if (index == 5) {
++                title = @"기기 화면 크기";
++            }
++            UIAction *choice = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *item) {
++                typeof(self) controller = weakSelf;
++                if (controller) {
++                    controller.resolutionSelector.selectedSegmentIndex = index;
++                    [controller newResolutionChosen];
++                }
++            }];
++            choice.state = self.resolutionSelector.selectedSegmentIndex == index
++                ? UIMenuElementStateOn : UIMenuElementStateOff;
++            if (![self.resolutionSelector isEnabledForSegmentAtIndex:index]) {
++                choice.attributes = UIMenuElementAttributesDisabled;
++            }
++            [choices addObject:choice];
++        }
++        [choices addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil
++                                        options:UIMenuOptionsDisplayInline children:@[automatic]]];
++        _qualityMenuButton.menu = [UIMenu menuWithTitle:@"다음 연결의 영상 해상도" children:choices];
++    } else {
++        _qualityMenuButton.menu = [UIMenu menuWithChildren:@[automatic, advanced]];
++    }
 +    UIButtonConfiguration *configuration = [UIButtonConfiguration grayButtonConfiguration];
-+    configuration.title = automatic.title;
++    configuration.title = manual
++        ? [NSString stringWithFormat:@"영상 %ld×%ld", (long)[self getChosenStreamWidth], (long)[self getChosenStreamHeight]]
++        : automatic.title;
 +    configuration.image = [UIImage systemImageNamed:@"chevron.down"];
 +    configuration.imagePlacement = NSDirectionalRectEdgeTrailing;
 +    configuration.imagePadding = 8;
 +    _qualityMenuButton.configuration = configuration;
 +    _qualityMenuButton.accessibilityValue = configuration.title;
-     [self updateBitrateText];
-     [self updateResolutionDisplayViewText];
- }
++    [self updateBitrateText];
++    [self updateResolutionDisplayViewText];
++}
 +#endif
- 
++
  - (void) touchModeChanged {
      // Disable on-screen controls in absolute touch mode
-@@ -423,14 +489,54 @@ BOOL isCustomResolution(CGSize res) {
+     [self.onscreenControlSelector setEnabled:[self.touchModeSelector selectedSegmentIndex] == 0];
+@@ -339,16 +437,23 @@ BOOL isCustomResolution(CGSize res) {
+     }
+     else {
+         [self updateBitrate];
+-        [self updateResolutionDisplayViewText];
+         _lastSelectedResolutionIndex = [self.resolutionSelector selectedSegmentIndex];
++#if !TARGET_OS_TV
++        [self updateQualityProfileControls];
++        [self saveSettings];
++#else
++        [self updateResolutionDisplayViewText];
++#endif
+     }
+ }
+ 
+ - (void) promptCustomResolutionDialog {
+-    UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Enter Custom Resolution" message:nil preferredStyle:UIAlertControllerStyleAlert];
++    UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"영상 해상도 직접 입력"
++        message:@"캡처하는 Windows 화면과 같은 비율로 맞추세요. 다음 연결부터 적용됩니다."
++        preferredStyle:UIAlertControllerStyleAlert];
+ 
+     [alertController addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+-        textField.placeholder = @"Video Width";
++        textField.placeholder = @"가로 픽셀";
+         textField.clearButtonMode = UITextFieldViewModeAlways;
+         textField.borderStyle = UITextBorderStyleRoundedRect;
+         textField.keyboardType = UIKeyboardTypeNumberPad;
+@@ -362,7 +467,7 @@ BOOL isCustomResolution(CGSize res) {
+     }];
+ 
+     [alertController addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+-        textField.placeholder = @"Video Height";
++        textField.placeholder = @"세로 픽셀";
+         textField.clearButtonMode = UITextFieldViewModeAlways;
+         textField.borderStyle = UITextBorderStyleRoundedRect;
+         textField.keyboardType = UIKeyboardTypeNumberPad;
+@@ -407,8 +512,13 @@ BOOL isCustomResolution(CGSize res) {
+ 
+         resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX] = CGSizeMake(width, height);
+         [self updateBitrate];
+-        [self updateResolutionDisplayViewText];
+         self->_lastSelectedResolutionIndex = [self.resolutionSelector selectedSegmentIndex];
++#if !TARGET_OS_TV
++        [self updateQualityProfileControls];
++        [self saveSettings];
++#else
++        [self updateResolutionDisplayViewText];
++#endif
+         
+         UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Custom Resolution Selected" message: @"Custom resolutions are not officially supported by GeForce Experience, so it will not set your host display resolution. You will need to set it manually while in game.\n\nResolutions that are not supported by your client or host PC may cause streaming errors." preferredStyle:UIAlertControllerStyleAlert];
+         [alertController addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+@@ -423,14 +533,38 @@ BOOL isCustomResolution(CGSize res) {
      [self presentViewController:alertController animated:YES completion:nil];
  }
  
@@ -3457,24 +3544,6 @@ index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..f5d60e63a0bfd226d080df45617094f2
 +    for (UIView *subview in self.resolutionDisplayView.subviews) {
 +        [subview removeFromSuperview];
 +    }
-+    if (_qualityProfile == StreamQualityProfileManual) {
-+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-+        NSString *title = [NSString stringWithFormat:@"‹  화질 프리셋   ·   %ld×%ld",
-+                           (long)[self getChosenStreamWidth], (long)[self getChosenStreamHeight]];
-+        [button setTitle:title forState:UIControlStateNormal];
-+        button.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
-+        button.translatesAutoresizingMaskIntoConstraints = NO;
-+        __weak typeof(self) weakSelf = self;
-+        [button addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
-+            [weakSelf setQualityProfile:StreamQualityProfileAuto];
-+        }] forControlEvents:UIControlEventTouchUpInside];
-+        [self.resolutionDisplayView addSubview:button];
-+        [NSLayoutConstraint activateConstraints:@[
-+            [button.centerXAnchor constraintEqualToAnchor:self.resolutionDisplayView.centerXAnchor],
-+            [button.centerYAnchor constraintEqualToAnchor:self.resolutionDisplayView.centerYAnchor],
-+        ]];
-+        return;
-+    }
 +    StreamQuality lan = RecommendedStreamQuality(YES, NO);
 +    StreamQuality remote = RecommendedStreamQuality(NO, NO);
 +    UILabel *label = [[UILabel alloc] init];
@@ -3482,7 +3551,9 @@ index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..f5d60e63a0bfd226d080df45617094f2
 +    label.textAlignment = NSTextAlignmentCenter;
 +    label.adjustsFontSizeToFitWidth = YES;
 +    label.minimumScaleFactor = 0.75;
-+    label.text = [NSString stringWithFormat:@"집 %d×%d  ·  외부 %d×%d", lan.width, lan.height, remote.width, remote.height];
++    label.text = _qualityProfile == StreamQualityProfileManual
++        ? @"다음 연결부터 적용 · Windows 화면은 디스플레이 설정에서 변경"
++        : [NSString stringWithFormat:@"집 %d×%d  ·  외부 %d×%d", lan.width, lan.height, remote.width, remote.height];
 +    label.translatesAutoresizingMaskIntoConstraints = NO;
 +    [self.resolutionDisplayView addSubview:label];
 +    [NSLayoutConstraint activateConstraints:@[
@@ -3494,7 +3565,7 @@ index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..f5d60e63a0bfd226d080df45617094f2
      NSInteger width = [self getChosenStreamWidth];
      NSInteger height = [self getChosenStreamHeight];
      CGFloat viewFrameWidth = self.resolutionDisplayView.frame.size.width;
-@@ -454,6 +560,7 @@ BOOL isCustomResolution(CGSize res) {
+@@ -454,6 +588,7 @@ BOOL isCustomResolution(CGSize res) {
  
      [self.resolutionDisplayView addSubview:label1];
      [self.resolutionDisplayView addSubview:label2];
@@ -3502,7 +3573,7 @@ index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..f5d60e63a0bfd226d080df45617094f2
  }
  
  - (void) bitrateSliderMoved {
-@@ -463,6 +570,13 @@ BOOL isCustomResolution(CGSize res) {
+@@ -463,6 +598,13 @@ BOOL isCustomResolution(CGSize res) {
  }
  
  - (void) updateBitrateText {
