@@ -30,28 +30,36 @@ index b9b8c59c4abae7651360196cb2fc64599687f494..f4af0472c92b563ce5bdacd7f0cc8ea5
          [longPressTimer invalidate];
          longPressTimer = nil;
 diff --git a/Limelight/Input/KeyboardInputField.h b/Limelight/Input/KeyboardInputField.h
-index eff86ebe99733af437586500981ba168e1bae1b0..52368907f31220e33b70bdbe99b8c48e962be868 100644
+index eff86ebe99733af437586500981ba168e1bae1b0..20aa4911d7ce3b4966b92331cc244a497db422ee 100644
 --- a/Limelight/Input/KeyboardInputField.h
 +++ b/Limelight/Input/KeyboardInputField.h
-@@ -12,6 +12,10 @@ NS_ASSUME_NONNULL_BEGIN
+@@ -12,6 +12,11 @@ NS_ASSUME_NONNULL_BEGIN
  
  @interface KeyboardInputField : UITextField
  
 +#if !TARGET_OS_TV
 +@property (nonatomic, copy, nullable) NSSet<UIPress *> *(^unhandledHardwarePresses)(NSSet<UIPress *> *, BOOL);
++@property (nonatomic, readonly) BOOL hasPendingTextComposition;
 +#endif
 +
  
  @end
  
 diff --git a/Limelight/Input/KeyboardInputField.m b/Limelight/Input/KeyboardInputField.m
-index 2fb0e731ec2261e050b2cfa495fa26d0bd5344a1..ca33c6136d1bcd910b839eb7903e2798d2d9842a 100644
+index 2fb0e731ec2261e050b2cfa495fa26d0bd5344a1..4fffd50b4938e84029744f0a27e2208135cf0994 100644
 --- a/Limelight/Input/KeyboardInputField.m
 +++ b/Limelight/Input/KeyboardInputField.m
-@@ -10,6 +10,37 @@
+@@ -8,7 +8,65 @@
  
- @implementation KeyboardInputField
+ #import "KeyboardInputField.h"
  
+-@implementation KeyboardInputField
++@implementation KeyboardInputField {
++#if !TARGET_OS_TV
++    BOOL compositionCheckScheduled;
++#endif
++}
++
 +#if !TARGET_OS_TV
 +- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
 +    NSSet *remaining = self.unhandledHardwarePresses ? self.unhandledHardwarePresses(presses, YES) : presses;
@@ -74,18 +82,40 @@ index 2fb0e731ec2261e050b2cfa495fa26d0bd5344a1..ca33c6136d1bcd910b839eb7903e2798
 +    }
 +}
 +
-+- (void)unmarkText {
-+    BOOL wasComposing = self.markedTextRange != nil;
-+    [super unmarkText];
-+    if (wasComposing && self.markedTextRange == nil) {
-+        [self sendActionsForControlEvents:UIControlEventEditingChanged];
++- (BOOL)hasPendingTextComposition {
++    return compositionCheckScheduled || self.markedTextRange != nil;
++}
++
++- (void)scheduleCompositionCheck {
++    if (compositionCheckScheduled) {
++        return;
 +    }
++    compositionCheckScheduled = YES;
++    // UIKit may unmark and replace text during the same IME update.
++    // Read the final marked range before the stream handler resets the field.
++    dispatch_async(dispatch_get_main_queue(), ^{
++        self->compositionCheckScheduled = NO;
++        if (self.markedTextRange == nil) {
++            [self sendActionsForControlEvents:UIControlEventEditingChanged];
++        }
++    });
++}
++
++- (void)setMarkedText:(NSString *)markedText selectedRange:(NSRange)selectedRange {
++    [self scheduleCompositionCheck];
++    [super setMarkedText:markedText selectedRange:selectedRange];
++}
++
++- (void)unmarkText {
++    if (self.hasPendingTextComposition) {
++        [self scheduleCompositionCheck];
++    }
++    [super unmarkText];
 +}
 +#endif
-+
+ 
  - (UIEditingInteractionConfiguration) editingInteractionConfiguration {
      // Suppress the Undo menu that appears with a 3 finger tap
-     return UIEditingInteractionConfigurationNone;
 diff --git a/Limelight/Input/KeyboardSupport.h b/Limelight/Input/KeyboardSupport.h
 index 6cecb4d5655971449d67d4d20670be70b1cff411..6aacf848bf0546bc31445a5316f6ff3ce5cee407 100644
 --- a/Limelight/Input/KeyboardSupport.h
@@ -299,7 +329,7 @@ index 9f500101a96d544c937436a8ea9c4537b607ffc8..6d6aeab42bcccf7f6b3ad9a8422f391e
  
  @end
 diff --git a/Limelight/Input/StreamView.m b/Limelight/Input/StreamView.m
-index 7dedeb35edc2299a48ccd7d886c44871c68cc928..4f62df4d7ebd9ab97cf98019fbc7fdff5ef6b309 100644
+index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd14a95a220 100644
 --- a/Limelight/Input/StreamView.m
 +++ b/Limelight/Input/StreamView.m
 @@ -21,8 +21,11 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
@@ -656,7 +686,7 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..4f62df4d7ebd9ab97cf98019fbc7fdff
  - (BOOL)textFieldShouldReturn:(UITextField *)textField {
 -    // This method is called when the "Return" key is pressed.
 +#if !TARGET_OS_TV
-+    if (!streamKeyboardActive || textField.markedTextRange != nil) {
++    if (!streamKeyboardActive || keyInputField.hasPendingTextComposition) {
 +        return NO;
 +    }
 +#endif
@@ -712,7 +742,7 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..4f62df4d7ebd9ab97cf98019fbc7fdff
 -    
 -    // Reset text field back to known state
 +#if !TARGET_OS_TV
-+    if (!streamKeyboardActive || textField.markedTextRange != nil) {
++    if (!streamKeyboardActive || keyInputField.hasPendingTextComposition) {
 +        return;
 +    }
 +#endif
