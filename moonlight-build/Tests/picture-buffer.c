@@ -109,6 +109,29 @@ static void test_cache_lifecycle(void)
     checks++;
 }
 
+static void test_start_code_search(void)
+{
+    uint8_t bytes[128];
+    uint32_t value = 7123;
+    for (size_t length = 0; length <= sizeof(bytes); length++) {
+        for (size_t i = 0; i < length; i++) {
+            value = 1664525u * value + 1013904223u;
+            bytes[i] = (uint8_t)(value >> 30);
+        }
+        for (size_t start = 0; start <= length; start++) {
+            const uint8_t *expected = NULL;
+            for (size_t i = start; i + 2 < length; i++) {
+                if (bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1) {
+                    expected = bytes + i;
+                    break;
+                }
+            }
+            assert(FindPictureStartCode(bytes + start, bytes + length) == expected);
+        }
+    }
+    checks++;
+}
+
 int main(void)
 {
     const uint8_t shortPrefix[] = {0, 0, 1, 0x65, 0xA0};
@@ -139,6 +162,7 @@ int main(void)
     expect_fallback(malformed, sizeof(malformed));
     expect_fallback(av1, sizeof(av1));
     expect_fallback(malformed, 0);
+    test_start_code_search();
     test_buffer_ownership();
     test_cache_lifecycle();
     printf("Passed %u video buffer checks\n", checks);

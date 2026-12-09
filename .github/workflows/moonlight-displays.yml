@@ -31,6 +31,12 @@ jobs:
             -Imoonlight-ios/Limelight/Input moonlight-build/Tests/software-keyboard.m \
             -o "$RUNNER_TEMP/software-keyboard-tests"
           "$RUNNER_TEMP/software-keyboard-tests"
+      - name: Test device and network quality profiles
+        run: |
+          clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation \
+            -Imoonlight-ios/Limelight/Stream moonlight-build/Tests/stream-quality.m \
+            -o "$RUNNER_TEMP/stream-quality-tests"
+          "$RUNNER_TEMP/stream-quality-tests"
       - name: Test video sample buffers
         run: |
           clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

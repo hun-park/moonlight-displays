@@ -1865,10 +1865,10 @@ index 33361fc1208617aeb529794bf5c78b3ff84e7ea4..f62becae6de3a1b9cae0f89a012c8a76
  int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, void* context, int flags)
 diff --git a/Limelight/Stream/PictureNALUnit.h b/Limelight/Stream/PictureNALUnit.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..1961aa6cb78f23284fdf45d36126f915fb2d7f3e
+index 0000000000000000000000000000000000000000..a701589c6630ecb56e01609f420533655f2ce733
 --- /dev/null
 +++ b/Limelight/Stream/PictureNALUnit.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,74 @@
 +#ifndef PictureNALUnit_h
 +#define PictureNALUnit_h
 +
@@ -1884,6 +1884,26 @@ index 0000000000000000000000000000000000000000..1961aa6cb78f23284fdf45d36126f915
 +    size_t offset;
 +    size_t length;
 +} PictureBufferRange;
++
++// Return the final three bytes of an Annex B start code within [start, end).
++static inline const uint8_t *FindPictureStartCode(const uint8_t *start, const uint8_t *end)
++{
++    if (end - start < 3) {
++        return NULL;
++    }
++    const uint8_t *search = start + 2;
++    while (search < end) {
++        const uint8_t *one = memchr(search, 1, (size_t)(end - search));
++        if (!one) {
++            break;
++        }
++        if (one[-1] == 0 && one[-2] == 0) {
++            return one - 2;
++        }
++        search = one + 1;
++    }
++    return NULL;
++}
 +
 +// Leave the input untouched for the normal parser when there are multiple NALUs.
 +static inline bool RewriteSinglePictureNALUnit(uint8_t *storage, size_t pictureLength, PictureBufferRange *range)
@@ -1908,18 +1928,8 @@ index 0000000000000000000000000000000000000000..1961aa6cb78f23284fdf45d36126f915
 +        return false;
 +    }
 +
-+    // Look for the 0x01 terminator so memchr can skip unrelated bytes in bulk.
-+    const uint8_t *end = picture + pictureLength;
-+    const uint8_t *search = picture + prefixLength;
-+    while (search < end) {
-+        const uint8_t *one = memchr(search, 1, (size_t)(end - search));
-+        if (!one) {
-+            break;
-+        }
-+        if (one - picture >= (ptrdiff_t)prefixLength + 2 && one[-1] == 0 && one[-2] == 0) {
-+            return false;
-+        }
-+        search = one + 1;
++    if (FindPictureStartCode(picture + prefixLength, picture + pictureLength)) {
++        return false;
 +    }
 +
 +    size_t offset = PicturePrefixHeadroom + prefixLength - 4;
@@ -2003,7 +2013,7 @@ index 0513374b0e1e8431e00c05161a67915cb4f78080..552afce372e58c245b0c9abde15ac945
  
  @end
 diff --git a/Limelight/Stream/VideoDecoderRenderer.m b/Limelight/Stream/VideoDecoderRenderer.m
-index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..c269b18337cdd976d46224c35db5fbaa3af9da7c 100644
+index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..900aab5dd49b47573c7fb60199e339d9e2d4cbd4 100644
 --- a/Limelight/Stream/VideoDecoderRenderer.m
 +++ b/Limelight/Stream/VideoDecoderRenderer.m
 @@ -8,6 +8,8 @@
@@ -2128,7 +2138,7 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..c269b18337cdd976d46224c35db5fbaa
                  [parameterSetBuffers addObject:[NSData dataWithBytes:&data[startLen] length:length - startLen]];
              }
              
-@@ -510,106 +521,86 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
+@@ -510,106 +521,89 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
      }
      
      if (formatDesc == NULL) {
@@ -2202,24 +2212,27 @@ index 5c89e5ade6cc4c907c689ed63fe4a42ffa72ff75..c269b18337cdd976d46224c35db5fbaa
 +        frameBuffer = NULL;
 +        status = CMBlockBufferCreateEmpty(NULL, 0, 0, &frameBuffer);
 +        if (status == noErr) {
-+            int lastOffset = -1;
-+            for (int i = 0; i < length - NALU_START_PREFIX_SIZE; i++) {
-+                if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
-+                    if (lastOffset != -1) {
-+                        status = [self updateAnnexBBufferForRange:frameBuffer dataBlock:sourceBuffer
-+                                                          offset:lastOffset length:i - lastOffset];
-+                        if (status != noErr) {
-+                            break;
-+                        }
++            const uint8_t *last = NULL;
++            const uint8_t *search = data;
++            // Require at least one byte beyond each prefix, as in the original parser.
++            const uint8_t *end = data + length - 1;
++            const uint8_t *prefix;
++            while ((prefix = FindPictureStartCode(search, end)) != NULL) {
++                if (last) {
++                    status = [self updateAnnexBBufferForRange:frameBuffer dataBlock:sourceBuffer
++                                                      offset:(int)(last - data) length:(int)(prefix - last)];
++                    if (status != noErr) {
++                        break;
 +                    }
-+                    lastOffset = i;
                  }
 -                
 -                lastOffset = i;
++                last = prefix;
++                search = prefix + NALU_START_PREFIX_SIZE;
 +            }
-+            if (status == noErr && lastOffset != -1) {
++            if (status == noErr && last) {
 +                status = [self updateAnnexBBufferForRange:frameBuffer dataBlock:sourceBuffer
-+                                                  offset:lastOffset length:length - lastOffset];
++                                                  offset:(int)(last - data) length:(int)(data + length - last)];
              }
          }
 -        
@@ -2418,7 +2431,7 @@ index 0000000000000000000000000000000000000000..333e1995afa5531a8b0d110ac2aeb331
 +
 +#endif
 diff --git a/Limelight/ViewControllers/StreamFrameViewController.m b/Limelight/ViewControllers/StreamFrameViewController.m
-index a4c8f34..0ba335c 100644
+index a4c8f344868e24a47a798a9925ce887f8ef465e6..141da95a7e64e533afc66a7d944b4ae182f627a7 100644
 --- a/Limelight/ViewControllers/StreamFrameViewController.m
 +++ b/Limelight/ViewControllers/StreamFrameViewController.m
 @@ -12,6 +12,7 @@
@@ -2548,7 +2561,7 @@ index a4c8f34..0ba335c 100644
      // Stop the background timer, since we're foregrounded again
      if (_inactivityTimer != nil) {
          Log(LOG_I, @"Stopping inactivity timer after becoming active again");
-@@ -367,6 +390,242 @@
+@@ -367,6 +390,256 @@
      [self returnToMainFrame];
  }
  
@@ -2703,6 +2716,20 @@ index a4c8f34..0ba335c 100644
 +        }];
 +        lean.state = controller->_leanOverlay ? UIMenuElementStateOn : UIMenuElementStateOff;
 +        NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithArray:@[hangul, altTab, settings, lean]];
++        NSString *qualityKey = controller.streamConfig.reducedQualityPreferenceKey;
++        if (qualityKey) {
++            BOOL reduced = [NSUserDefaults.standardUserDefaults boolForKey:qualityKey];
++            NSString *title = reduced ? @"다음 연결 · 자동 화질로 복귀" : @"다음 연결 · 안정 우선";
++            UIAction *quality = [UIAction actionWithTitle:title image:[UIImage systemImageNamed:@"wifi"]
++                                             identifier:nil handler:^(UIAction *action) {
++                [NSUserDefaults.standardUserDefaults setBool:!reduced forKey:qualityKey];
++                typeof(self) currentController = weakSelf;
++                if (currentController && !currentController->_statsUpdateTimer) {
++                    [currentController updateOverlayText:nil];
++                }
++            }];
++            [items addObject:quality];
++        }
 +        if (controller->_quickKeys) {
 +            [items addObject:[controller->_quickKeys menu]];
 +        }
@@ -2791,7 +2818,7 @@ index a4c8f34..0ba335c 100644
  - (void) connectionStarted {
      Log(LOG_I, @"Connection started");
      dispatch_async(dispatch_get_main_queue(), ^{
-@@ -378,20 +637,33 @@
+@@ -378,20 +651,33 @@
          [self->_streamView showOnScreenControls];
          
          [self->_controllerSupport connectionEstablished];
@@ -2827,7 +2854,7 @@ index a4c8f34..0ba335c 100644
      unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
      unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
      
-@@ -561,12 +833,10 @@
+@@ -561,18 +847,23 @@
  - (void)connectionStatusUpdate:(int)status {
      Log(LOG_W, @"Connection status update: %d", status);
  
@@ -2843,7 +2870,20 @@ index a4c8f34..0ba335c 100644
          switch (status) {
              case CONN_STATUS_OKAY:
                  [self updateOverlayText:nil];
-@@ -628,7 +898,7 @@
+                 break;
+                 
+             case CONN_STATUS_POOR:
++#if !TARGET_OS_TV
++                if (self.streamConfig.reducedQualityPreferenceKey &&
++                    ![NSUserDefaults.standardUserDefaults boolForKey:self.streamConfig.reducedQualityPreferenceKey]) {
++                    [self updateOverlayText:@"네트워크가 불안정합니다\n설정에서 다음 연결의 화질을 낮출 수 있습니다"];
++                    break;
++                }
++#endif
+                 if (self->_streamConfig.bitRate > 5000) {
+                     [self updateOverlayText:@"Slow connection to PC\nReduce your bitrate"];
+                 }
+@@ -628,7 +919,7 @@
  - (void)didReceiveMemoryWarning
  {
      [super didReceiveMemoryWarning];
@@ -2935,10 +2975,18 @@ index e686ec1290fafb10c2acdfb6020ca1a0d88f9006..dfde631aea83f2cd8c70fa9899343b23
  				GCC_PREFIX_HEADER = "Limelight/Limelight-Prefix.pch";
  				HEADER_SEARCH_PATHS = (
 diff --git a/Limelight/ViewControllers/MainFrameViewController.m b/Limelight/ViewControllers/MainFrameViewController.m
-index 169bb13..a797bf5 100644
+index 169bb13ba0b45690eaaa58eef6262abc631f3321..01a94c9c4324a5b7906b9d75ee29c5725b04b90a 100644
 --- a/Limelight/ViewControllers/MainFrameViewController.m
 +++ b/Limelight/ViewControllers/MainFrameViewController.m
-@@ -486,6 +486,11 @@ static NSMutableSet* hostList;
+@@ -29,6 +29,7 @@
+ 
+ #if !TARGET_OS_TV
+ #import "SettingsViewController.h"
++#import "../Stream/StreamQualityProfile.h"
+ #else
+ #import <sys/utsname.h>
+ #endif
+@@ -486,6 +487,11 @@ static NSMutableSet* hostList;
              }
              [[self activeViewController] presentViewController:wolAlert animated:YES completion:nil];
          }]];
@@ -2950,6 +2998,49 @@ index 169bb13..a797bf5 100644
      }
      else if (host.pairState == PairStatePaired) {
          [longClickAlert addAction:[UIAlertAction actionWithTitle:@"View All Apps" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+@@ -636,6 +642,26 @@ static NSMutableSet* hostList;
+     
+     _streamConfig.bitRate = [streamSettings.bitrate intValue];
+     _streamConfig.optimizeGameSettings = streamSettings.optimizeGames;
++#if !TARGET_OS_TV
++    StreamQualityProfile qualityProfile = SelectedStreamQualityProfile();
++    BOOL useRemoteQuality = NO;
++    if (qualityProfile != StreamQualityProfileManual) {
++        NSString *host = [Utils addressPortStringToAddress:_streamConfig.host];
++        BOOL lan = IsStreamQualityLAN(host, [Utils isActiveNetworkVPN]);
++        NSString *reducedKey = ReducedStreamQualityKey(app.host.uuid);
++        BOOL reduced = reducedKey && [NSUserDefaults.standardUserDefaults boolForKey:reducedKey];
++        UIScreen *screen = self.view.window.screen ?: UIScreen.mainScreen;
++        CGSize size = screen.nativeBounds.size;
++        StreamQuality quality = RecommendedStreamQuality(qualityProfile, size.width, size.height, lan, reduced);
++        _streamConfig.width = quality.width;
++        _streamConfig.height = quality.height;
++        _streamConfig.frameRate = MIN(quality.frameRate, (int)screen.maximumFramesPerSecond);
++        _streamConfig.bitRate = quality.bitrate;
++        _streamConfig.optimizeGameSettings = NO;
++        _streamConfig.reducedQualityPreferenceKey = reducedKey;
++        useRemoteQuality = !lan || reduced;
++    }
++#endif
+     _streamConfig.playAudioOnPC = streamSettings.playAudioOnPC;
+     _streamConfig.useFramePacing = streamSettings.useFramePacing;
+     _streamConfig.swapABXYButtons = streamSettings.swapABXYButtons;
+@@ -694,6 +720,15 @@ static NSMutableSet* hostList;
+     }
+     
+ #if defined(__IPHONE_16_0) || defined(__TVOS_16_0)
++#if !TARGET_OS_TV
++    // Prefer AV1 on the lower-bandwidth path only when both ends advertise
++    // support. Manual codec overrides and the existing HEVC/H.264 fallback remain.
++    if (useRemoteQuality && streamSettings.preferredCodec == CODEC_PREF_AUTO &&
++        (_streamConfig.serverCodecModeSupport & SCM_AV1_MAIN8) &&
++        VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)) {
++        _streamConfig.supportedVideoFormats |= VIDEO_FORMAT_AV1_MAIN8;
++    }
++#endif
+     // Add the AV1 Main10 format if AV1 and HDR are both enabled and supported
+     if ((_streamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_AV1) && streamSettings.enableHdr &&
+         VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) && (AVPlayer.availableHDRModes & AVPlayerHDRModeHDR10) != 0) {
 diff --git a/Limelight/Network/DiscoveryManager.m b/Limelight/Network/DiscoveryManager.m
 index a72df63..6806ef8 100644
 --- a/Limelight/Network/DiscoveryManager.m
@@ -2975,3 +3066,370 @@ index a72df63..6806ef8 100644
      struct addrinfo hints;
      struct addrinfo* result;
      int err;
+diff --git a/Limelight/Stream/StreamConfiguration.h b/Limelight/Stream/StreamConfiguration.h
+index e912b578869e901588d5e22eeec6619456dc4ab7..9e893227c603a9d671b56cf9d1ced6d657d20953 100644
+--- a/Limelight/Stream/StreamConfiguration.h
++++ b/Limelight/Stream/StreamConfiguration.h
+@@ -31,5 +31,8 @@
+ @property BOOL multiController;
+ @property BOOL useFramePacing;
+ @property NSData* serverCert;
++#if !TARGET_OS_TV
++@property (nonatomic, copy) NSString *reducedQualityPreferenceKey;
++#endif
+ 
+ @end
+diff --git a/Limelight/ViewControllers/SettingsViewController.h b/Limelight/ViewControllers/SettingsViewController.h
+index 1a79162da010cd3855d1f954c858e58bb97613d2..2db3daaa3b388a16ce4672c6ba7c0c1313fe98c6 100644
+--- a/Limelight/ViewControllers/SettingsViewController.h
++++ b/Limelight/ViewControllers/SettingsViewController.h
+@@ -11,6 +11,7 @@
+ 
+ @interface SettingsViewController : UIViewController
+ @property (strong, nonatomic) IBOutlet UILabel *bitrateLabel;
++@property (weak, nonatomic) IBOutlet UILabel *framerateLabel;
+ @property (strong, nonatomic) IBOutlet UISlider *bitrateSlider;
+ @property (strong, nonatomic) IBOutlet UISegmentedControl *framerateSelector;
+ @property (strong, nonatomic) IBOutlet UISegmentedControl *resolutionSelector;
+diff --git a/Limelight/ViewControllers/SettingsViewController.m b/Limelight/ViewControllers/SettingsViewController.m
+index bbe8eb2dee87015799b0f63e21a3c5c3c3083d2d..3ab53f3f51a8c53fb99ba09f2863c9d8344a788c 100644
+--- a/Limelight/ViewControllers/SettingsViewController.m
++++ b/Limelight/ViewControllers/SettingsViewController.m
+@@ -9,6 +9,9 @@
+ #import "SettingsViewController.h"
+ #import "TemporarySettings.h"
+ #import "DataManager.h"
++#if !TARGET_OS_TV
++#import "../Stream/StreamQualityProfile.h"
++#endif
+ 
+ #import <VideoToolbox/VideoToolbox.h>
+ #import <AVFoundation/AVFoundation.h>
+@@ -16,6 +19,11 @@
+ @implementation SettingsViewController {
+     NSInteger _bitrate;
+     NSInteger _lastSelectedResolutionIndex;
++    CGFloat _settingsSafeAreaPadding;
++#if !TARGET_OS_TV
++    UIButton *_qualityMenuButton;
++    StreamQualityProfile _qualityProfile;
++#endif
+ }
+ 
+ @dynamic overrideUserInterfaceStyle;
+@@ -70,6 +78,10 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
+ // This view is rooted at a ScrollView. To make it scrollable,
+ // we'll update content size here.
+ -(void)viewDidLayoutSubviews {
++    [super viewDidLayoutSubviews];
++#if !TARGET_OS_TV
++    _qualityMenuButton.frame = self.resolutionSelector.frame;
++#endif
+     CGFloat highestViewY = 0;
+     
+     // Enumerate the scroll view's subviews looking for the
+@@ -81,7 +93,8 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
+         // indicators. Ignore any views we don't recognize.
+         if (![view isKindOfClass:[UILabel class]] &&
+             ![view isKindOfClass:[UISegmentedControl class]] &&
+-            ![view isKindOfClass:[UISlider class]]) {
++            ![view isKindOfClass:[UISlider class]] &&
++            ![view isKindOfClass:[UIButton class]]) {
+             continue;
+         }
+         
+@@ -101,13 +114,13 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
+     [super viewSafeAreaInsetsDidChange];
+     
+     if (@available(iOS 11.0, *)) {
+-        for (UIView* view in self.view.subviews) {
+-            // HACK: The official safe area is much too large for our purposes
+-            // so we'll just use the presence of any safe area to indicate we should
+-            // pad by 20.
+-            if (self.view.safeAreaInsets.left >= 20 || self.view.safeAreaInsets.right >= 20) {
+-                view.frame = CGRectMake(view.frame.origin.x + 20, view.frame.origin.y, view.frame.size.width, view.frame.size.height);
++        // Keep the small existing edge inset without accumulating it on each layout.
++        CGFloat padding = (self.view.safeAreaInsets.left >= 20 || self.view.safeAreaInsets.right >= 20) ? 20 : 0;
++        if (padding != _settingsSafeAreaPadding) {
++            for (UIView *view in self.view.subviews) {
++                view.frame = CGRectOffset(view.frame, padding - _settingsSafeAreaPadding, 0);
+             }
++            _settingsSafeAreaPadding = padding;
+         }
+     }
+ }
+@@ -149,8 +162,10 @@ BOOL isCustomResolution(CGSize res) {
+     
+     self.resolutionDisplayView.layer.cornerRadius = 10;
+     self.resolutionDisplayView.clipsToBounds = YES;
++#if TARGET_OS_TV
+     UITapGestureRecognizer *resolutionDisplayViewTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(resolutionDisplayViewTapped:)];
+     [self.resolutionDisplayView addGestureRecognizer:resolutionDisplayViewTap];
++#endif
+     
+     resolutionTable[0] = CGSizeMake(640, 360);
+     resolutionTable[1] = CGSizeMake(1280, 720);
+@@ -197,6 +212,9 @@ BOOL isCustomResolution(CGSize res) {
+     }
+     if (!enable120Fps) {
+         [self.framerateSelector removeSegmentAtIndex:2 animated:NO];
++        if (framerate == 2) {
++            framerate = 1;
++        }
+     }
+ 
+     // Disable codec selector segments for unsupported codecs
+@@ -261,10 +279,64 @@ BOOL isCustomResolution(CGSize res) {
+     [self.bitrateSlider setMaximumValue:(sizeof(bitrateTable) / sizeof(*bitrateTable)) - 1];
+     [self.bitrateSlider setValue:[self getSliderValueForBitrate:_bitrate] animated:YES];
+     [self.bitrateSlider addTarget:self action:@selector(bitrateSliderMoved) forControlEvents:UIControlEventValueChanged];
++#if !TARGET_OS_TV
++    _qualityProfile = SelectedStreamQualityProfile();
++    _qualityMenuButton = [UIButton buttonWithType:UIButtonTypeSystem];
++    _qualityMenuButton.frame = self.resolutionSelector.frame;
++    _qualityMenuButton.showsMenuAsPrimaryAction = YES;
++    _qualityMenuButton.accessibilityLabel = @"스트리밍 화질";
++    UIView *container = self.resolutionSelector.superview;
++    [container addSubview:_qualityMenuButton];
++    [self updateQualityProfileControls];
++#else
+     [self updateBitrateText];
+     [self updateResolutionDisplayViewText];
++#endif
+ }
+ 
++#if !TARGET_OS_TV
++- (NSString *)deviceQualityTitle {
++    return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? @"iPad 화면 맞춤" : @"iPhone 화면 맞춤";
++}
++
++- (void)setQualityProfile:(StreamQualityProfile)profile {
++    _qualityProfile = profile;
++    [NSUserDefaults.standardUserDefaults setInteger:profile forKey:@"moonlightQualityProfile"];
++    [self updateQualityProfileControls];
++}
++
++- (void)updateQualityProfileControls {
++    BOOL manual = _qualityProfile == StreamQualityProfileManual;
++    NSString *deviceTitle = [self deviceQualityTitle];
++    NSArray<NSString *> *titles = @[@"PC 원본 · 1080p", deviceTitle, @"고급 설정"];
++    self.resolutionSelector.hidden = !manual;
++    _qualityMenuButton.hidden = manual;
++    self.framerateSelector.hidden = !manual;
++    self.framerateLabel.hidden = !manual;
++    self.bitrateSlider.hidden = !manual;
++    self.optimizeSettingsSelector.enabled = manual;
++    __weak typeof(self) weakSelf = self;
++    NSMutableArray<UIAction *> *actions = [NSMutableArray arrayWithCapacity:titles.count];
++    for (NSUInteger index = 0; index < titles.count; index++) {
++        UIAction *action = [UIAction actionWithTitle:titles[index] image:nil identifier:nil handler:^(UIAction *item) {
++            [weakSelf setQualityProfile:(StreamQualityProfile)index];
++        }];
++        action.state = index == (NSUInteger)_qualityProfile ? UIMenuElementStateOn : UIMenuElementStateOff;
++        [actions addObject:action];
++    }
++    _qualityMenuButton.menu = [UIMenu menuWithChildren:actions];
++    UIButtonConfiguration *configuration = [UIButtonConfiguration grayButtonConfiguration];
++    configuration.title = titles[_qualityProfile];
++    configuration.image = [UIImage systemImageNamed:@"chevron.down"];
++    configuration.imagePlacement = NSDirectionalRectEdgeTrailing;
++    configuration.imagePadding = 8;
++    _qualityMenuButton.configuration = configuration;
++    _qualityMenuButton.accessibilityValue = configuration.title;
++    [self updateBitrateText];
++    [self updateResolutionDisplayViewText];
++}
++#endif
++
+ - (void) touchModeChanged {
+     // Disable on-screen controls in absolute touch mode
+     [self.onscreenControlSelector setEnabled:[self.touchModeSelector selectedSegmentIndex] == 0];
+@@ -423,14 +495,56 @@ BOOL isCustomResolution(CGSize res) {
+     [self presentViewController:alertController animated:YES completion:nil];
+ }
+ 
++#if TARGET_OS_TV
+ - (void)resolutionDisplayViewTapped:(UITapGestureRecognizer *)sender {
+     NSURL *url = [NSURL URLWithString:@"https://moonlight-stream.org/custom-resolution"];
+     if ([[UIApplication sharedApplication] canOpenURL:url]) {
+         [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+     }
+ }
++#endif
+ 
+ - (void) updateResolutionDisplayViewText {
++#if !TARGET_OS_TV
++    for (UIView *subview in self.resolutionDisplayView.subviews) {
++        [subview removeFromSuperview];
++    }
++    if (_qualityProfile == StreamQualityProfileManual) {
++        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
++        NSString *title = [NSString stringWithFormat:@"‹  화질 프리셋   ·   %ld×%ld",
++                           (long)[self getChosenStreamWidth], (long)[self getChosenStreamHeight]];
++        [button setTitle:title forState:UIControlStateNormal];
++        button.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
++        button.translatesAutoresizingMaskIntoConstraints = NO;
++        __weak typeof(self) weakSelf = self;
++        [button addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
++            [weakSelf setQualityProfile:StreamQualityProfilePC];
++        }] forControlEvents:UIControlEventTouchUpInside];
++        [self.resolutionDisplayView addSubview:button];
++        [NSLayoutConstraint activateConstraints:@[
++            [button.centerXAnchor constraintEqualToAnchor:self.resolutionDisplayView.centerXAnchor],
++            [button.centerYAnchor constraintEqualToAnchor:self.resolutionDisplayView.centerYAnchor],
++        ]];
++        return;
++    }
++    UIScreen *screen = self.view.window.screen ?: UIScreen.mainScreen;
++    CGSize size = screen.nativeBounds.size;
++    StreamQuality lan = RecommendedStreamQuality(_qualityProfile, size.width, size.height, YES, NO);
++    StreamQuality remote = RecommendedStreamQuality(_qualityProfile, size.width, size.height, NO, NO);
++    UILabel *label = [[UILabel alloc] init];
++    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
++    label.textAlignment = NSTextAlignmentCenter;
++    label.adjustsFontSizeToFitWidth = YES;
++    label.minimumScaleFactor = 0.75;
++    label.text = [NSString stringWithFormat:@"집 %d×%d  ·  외부 %d×%d", lan.width, lan.height, remote.width, remote.height];
++    label.translatesAutoresizingMaskIntoConstraints = NO;
++    [self.resolutionDisplayView addSubview:label];
++    [NSLayoutConstraint activateConstraints:@[
++        [label.leadingAnchor constraintEqualToAnchor:self.resolutionDisplayView.leadingAnchor constant:4],
++        [label.trailingAnchor constraintEqualToAnchor:self.resolutionDisplayView.trailingAnchor constant:-4],
++        [label.centerYAnchor constraintEqualToAnchor:self.resolutionDisplayView.centerYAnchor],
++    ]];
++#else
+     NSInteger width = [self getChosenStreamWidth];
+     NSInteger height = [self getChosenStreamHeight];
+     CGFloat viewFrameWidth = self.resolutionDisplayView.frame.size.width;
+@@ -454,6 +568,7 @@ BOOL isCustomResolution(CGSize res) {
+ 
+     [self.resolutionDisplayView addSubview:label1];
+     [self.resolutionDisplayView addSubview:label2];
++#endif
+ }
+ 
+ - (void) bitrateSliderMoved {
+@@ -463,6 +578,13 @@ BOOL isCustomResolution(CGSize res) {
+ }
+ 
+ - (void) updateBitrateText {
++#if !TARGET_OS_TV
++    if (_qualityProfile != StreamQualityProfileManual) {
++        self.bitrateLabel.text = @"60FPS · 비트레이트 자동";
++        self.bitrateLabel.adjustsFontSizeToFitWidth = YES;
++        return;
++    }
++#endif
+     // Display bitrate in Mbps
+     [self.bitrateLabel setText:[NSString stringWithFormat:bitrateFormat, _bitrate / 1000.]];
+ }
+diff --git a/iPad.storyboard b/iPad.storyboard
+index 9017b15b91c18852597939d7fcfbf1c91d089b81..eb04a3418db792cd48b16bc33bbad8dd2c489751 100644
+--- a/iPad.storyboard
++++ b/iPad.storyboard
+@@ -329,6 +329,7 @@
+                         <outlet property="multiControllerSelector" destination="KlC-fG-wEi" id="giM-F7-So5"/>
+                         <outlet property="onscreenControlSelector" destination="qSU-wh-tqA" id="j8d-fB-Z2c"/>
+                         <outlet property="optimizeSettingsSelector" destination="nCO-OT-dV1" id="FB0-Rt-C44"/>
++                        <outlet property="framerateLabel" destination="Aiv-r8-9k2" id="4KB-zZ-nst"/>
+                         <outlet property="resolutionDisplayView" destination="9cG-JD-glb" id="TT1-hy-MUC"/>
+                         <outlet property="resolutionSelector" destination="ckc-Dm-8ex" id="rl6-rx-wd3"/>
+                         <outlet property="scrollView" destination="WRy-3f-gEP" id="V8B-oF-27B"/>
+diff --git a/iPhone.storyboard b/iPhone.storyboard
+index 03aa007501391bf4d6fbccba362c6cdb8959119b..7449236d10d3ef0af096e122e63b3eadfc670a29 100644
+--- a/iPhone.storyboard
++++ b/iPhone.storyboard
+@@ -343,6 +343,7 @@
+                         <outlet property="bitrateSlider" destination="3nn-MI-9Xu" id="IuD-Rk-vPp"/>
+                         <outlet property="btMouseSelector" destination="o4O-hO-teB" id="bLu-uv-yUX"/>
+                         <outlet property="codecSelector" destination="AbS-CW-fjP" id="ohH-Tc-UzM"/>
++                        <outlet property="framerateLabel" destination="Kkv-DF-MAl" id="kF8-LL-5yq"/>
+                         <outlet property="framePacingSelector" destination="d2a-Ka-H2c" id="Ocv-3E-lIm"/>
+                         <outlet property="framerateSelector" destination="dLF-qJ-2nY" id="hE3-hk-iwa"/>
+                         <outlet property="hdrSelector" destination="9xD-GL-9xq" id="5Rf-R7-5TO"/>
+diff --git a/Limelight/Stream/StreamQualityProfile.h b/Limelight/Stream/StreamQualityProfile.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5238dd11b9cc8af86fb86728a5ed28f6ac3eca08
+--- /dev/null
++++ b/Limelight/Stream/StreamQualityProfile.h
+@@ -0,0 +1,80 @@
++#ifndef StreamQualityProfile_h
++#define StreamQualityProfile_h
++
++#import <Foundation/Foundation.h>
++#include <arpa/inet.h>
++#include <math.h>
++
++typedef NS_ENUM(NSInteger, StreamQualityProfile) {
++    StreamQualityProfilePC,
++    StreamQualityProfileDevice,
++    StreamQualityProfileManual,
++};
++
++typedef struct {
++    int width;
++    int height;
++    int frameRate;
++    int bitrate;
++} StreamQuality;
++
++static inline StreamQualityProfile SelectedStreamQualityProfile(void)
++{
++    NSInteger value = [NSUserDefaults.standardUserDefaults integerForKey:@"moonlightQualityProfile"];
++    return value >= StreamQualityProfilePC && value <= StreamQualityProfileManual
++        ? (StreamQualityProfile)value : StreamQualityProfilePC;
++}
++
++static inline NSString *ReducedStreamQualityKey(NSString *hostUUID)
++{
++    return hostUUID.length > 0 ? [@"moonlightReducedQuality." stringByAppendingString:hostUUID] : nil;
++}
++
++// Classify literal LAN addresses without blocking on DNS. Unknown hostnames
++// use the conservative profile; transport MTU selection is still independent.
++static inline BOOL IsStreamQualityLAN(NSString *hostAddress, BOOL vpnActive)
++{
++    struct in_addr address;
++    const char *literal = hostAddress.UTF8String;
++    if (vpnActive || !literal || inet_pton(AF_INET, literal, &address) != 1) {
++        return NO;
++    }
++    uint32_t ip = ntohl(address.s_addr);
++    return (ip & 0xff000000u) == 0x0a000000u ||
++           (ip & 0xfff00000u) == 0xac100000u ||
++           (ip & 0xffff0000u) == 0xc0a80000u ||
++           (ip & 0xffff0000u) == 0xa9fe0000u;
++}
++
++static inline StreamQuality RecommendedStreamQuality(StreamQualityProfile profile, double panelWidth, double panelHeight,
++                                                      BOOL lan, BOOL reduced)
++{
++    int width = 1920;
++    int height = 1080;
++    if (profile == StreamQualityProfileDevice && panelWidth >= 2 && panelHeight >= 2) {
++        width = (int)fmax(panelWidth, panelHeight);
++        height = (int)fmin(panelWidth, panelHeight);
++    }
++    if ((!lan || reduced) && (width > 1280 || height > 720)) {
++        if ((int64_t)width * 720 >= (int64_t)height * 1280) {
++            height = (int)((int64_t)height * 1280 / width);
++            width = 1280;
++        } else {
++            width = (int)((int64_t)width * 720 / height);
++            height = 720;
++        }
++    }
++    const int evenWidth = width & ~1;
++    const int evenHeight = height & ~1;
++    int bitrate = 18000;
++    if (reduced) {
++        bitrate = 6000;
++    } else if (!lan) {
++        bitrate = 10000;
++    } else if ((int64_t)evenWidth * evenHeight > 1920 * 1080) {
++        bitrate = 25000;
++    }
++    return (StreamQuality){ evenWidth, evenHeight, reduced ? 30 : 60, bitrate };
++}
++
++#endif
