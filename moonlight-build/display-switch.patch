@@ -2286,7 +2286,7 @@ index 0000000000000000000000000000000000000000..333e1995afa5531a8b0d110ac2aeb331
 +
 +#endif
 diff --git a/Limelight/ViewControllers/StreamFrameViewController.m b/Limelight/ViewControllers/StreamFrameViewController.m
-index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cce08b412d 100644
+index a4c8f34..0ba335c 100644
 --- a/Limelight/ViewControllers/StreamFrameViewController.m
 +++ b/Limelight/ViewControllers/StreamFrameViewController.m
 @@ -12,6 +12,7 @@
@@ -2297,12 +2297,13 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
  
  #include <sys/socket.h>
  #include <netinet/in.h>
-@@ -50,6 +51,15 @@
+@@ -50,6 +51,16 @@
      
  #if !TARGET_OS_TV
      UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
 +    UIButton *_displayButton;
 +    UIButton *_keyboardButton;
++    UIButton *_streamSettingsButton;
 +    WindowsQuickKeys *_quickKeys;
 +    UILabel *_keyDiagnostics;
 +    NSTimer *_keyDiagnosticsTimer;
@@ -2313,7 +2314,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
  #endif
  }
  
-@@ -62,6 +72,13 @@
+@@ -62,6 +73,13 @@
  #endif
  }
  
@@ -2327,7 +2328,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
  #if TARGET_OS_TV
  - (void)controllerPauseButtonPressed:(id)sender { }
  - (void)controllerPauseButtonDoublePressed:(id)sender {
-@@ -218,6 +235,11 @@
+@@ -218,6 +236,11 @@
  - (void)willMoveToParentViewController:(UIViewController *)parent {
      // Only cleanup when we're being destroyed
      if (parent == nil) {
@@ -2339,7 +2340,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
          [_controllerSupport cleanup];
          [UIApplication sharedApplication].idleTimerDisabled = NO;
          [_streamMan stopStream];
-@@ -254,14 +276,14 @@
+@@ -254,14 +277,14 @@
  #endif
  
  - (void)updateStatsOverlay {
@@ -2359,7 +2360,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
      if (_overlayView == nil) {
          _overlayView = [[UITextView alloc] init];
  #if !TARGET_OS_TV
-@@ -287,25 +309,21 @@
+@@ -287,25 +310,21 @@
          [self.view addSubview:_overlayView];
      }
      
@@ -2397,7 +2398,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
      // Reset display mode back to default
      [self updatePreferredDisplayMode:NO];
      
-@@ -322,6 +340,7 @@
+@@ -322,6 +341,7 @@
      }
      
  #if !TARGET_OS_TV
@@ -2405,7 +2406,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
      // Terminate the stream if the app is inactive for 60 seconds
      Log(LOG_I, @"Starting inactivity termination timer");
      _inactivityTimer = [NSTimer scheduledTimerWithTimeInterval:60
-@@ -341,6 +360,9 @@
+@@ -341,6 +361,9 @@
  }
  
  - (void)applicationDidBecomeActive:(NSNotification *)notification {
@@ -2415,7 +2416,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
      // Stop the background timer, since we're foregrounded again
      if (_inactivityTimer != nil) {
          Log(LOG_I, @"Stopping inactivity timer after becoming active again");
-@@ -367,6 +389,235 @@
+@@ -367,6 +390,242 @@
      [self returnToMainFrame];
  }
  
@@ -2437,6 +2438,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
 +        [_streamView setStreamKeyboardActive:NO];
 +    }
 +    _keyboardButton.enabled = active;
++    _streamSettingsButton.enabled = active;
 +    _displayButton.enabled = active;
 +    [self updateKeyboardDiagnosticsActivity:active && !_leanOverlay];
 +    [self setStatisticsOverlayActive:active && !_leanOverlay && _settings.statsOverlay];
@@ -2522,6 +2524,17 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
 +    }
 +}
 +
++- (UIButton *)streamOverlayButtonWithSymbol:(NSString *)symbol label:(NSString *)label {
++    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
++    button.translatesAutoresizingMaskIntoConstraints = NO;
++    button.tintColor = UIColor.whiteColor;
++    button.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
++    button.layer.cornerRadius = 22;
++    button.accessibilityLabel = label;
++    [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
++    return button;
++}
++
 +- (void)showStreamKeyboardControls {
 +    if (_keyboardButton) {
 +        return;
@@ -2530,13 +2543,9 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
 +        @"moonlightLeanOverlay": @(UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad)
 +    }];
 +    _leanOverlay = [NSUserDefaults.standardUserDefaults boolForKey:@"moonlightLeanOverlay"];
-+    _keyboardButton = [UIButton buttonWithType:UIButtonTypeSystem];
-+    _keyboardButton.translatesAutoresizingMaskIntoConstraints = NO;
-+    _keyboardButton.tintColor = UIColor.whiteColor;
-+    _keyboardButton.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
-+    _keyboardButton.layer.cornerRadius = 22;
-+    _keyboardButton.accessibilityLabel = @"키보드";
-+    [_keyboardButton setImage:[UIImage systemImageNamed:@"keyboard"] forState:UIControlStateNormal];
++    _keyboardButton = [self streamOverlayButtonWithSymbol:@"keyboard" label:@"키보드"];
++    [_keyboardButton addTarget:_streamView action:@selector(toggleSoftwareKeyboard) forControlEvents:UIControlEventTouchUpInside];
++    _streamSettingsButton = [self streamOverlayButtonWithSymbol:@"gearshape" label:@"설정"];
 +    __weak typeof(self) weakSelf = self;
 +    UIDeferredMenuElement *menu = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
 +        typeof(self) controller = weakSelf;
@@ -2545,12 +2554,6 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
 +            return;
 +        }
 +        WindowsHardwareKeyboard *keyboard = controller->_streamView.hardwareKeyboard;
-+        UIAction *software = [UIAction actionWithTitle:@"화면 키보드" image:nil identifier:nil handler:^(UIAction *action) {
-+            typeof(self) controller = weakSelf;
-+            if (controller) {
-+                [controller->_streamView toggleSoftwareKeyboard];
-+            }
-+        }];
 +        UIAction *hangul = [UIAction actionWithTitle:@"한/영" image:nil identifier:nil handler:^(UIAction *action) {
 +            [keyboard sendHangul];
 +        }];
@@ -2567,21 +2570,26 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
 +            [weakSelf toggleLeanOverlay];
 +        }];
 +        lean.state = controller->_leanOverlay ? UIMenuElementStateOn : UIMenuElementStateOff;
-+        NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithArray:@[software, hangul, altTab, settings, lean]];
++        NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithArray:@[hangul, altTab, settings, lean]];
 +        if (controller->_quickKeys) {
 +            [items addObject:[controller->_quickKeys menu]];
 +        }
 +        completion(items);
 +    }];
-+    _keyboardButton.menu = [UIMenu menuWithChildren:@[menu]];
-+    _keyboardButton.showsMenuAsPrimaryAction = YES;
++    _streamSettingsButton.menu = [UIMenu menuWithChildren:@[menu]];
++    _streamSettingsButton.showsMenuAsPrimaryAction = YES;
 +    [self.view addSubview:_keyboardButton];
++    [self.view addSubview:_streamSettingsButton];
 +    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
 +    [NSLayoutConstraint activateConstraints:@[
 +        [_keyboardButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
 +        [_keyboardButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
 +        [_keyboardButton.widthAnchor constraintEqualToConstant:44],
 +        [_keyboardButton.heightAnchor constraintEqualToConstant:44],
++        [_streamSettingsButton.leadingAnchor constraintEqualToAnchor:_keyboardButton.trailingAnchor constant:8],
++        [_streamSettingsButton.centerYAnchor constraintEqualToAnchor:_keyboardButton.centerYAnchor],
++        [_streamSettingsButton.widthAnchor constraintEqualToAnchor:_keyboardButton.widthAnchor],
++        [_streamSettingsButton.heightAnchor constraintEqualToAnchor:_keyboardButton.heightAnchor],
 +    ]];
 +}
 +
@@ -2651,7 +2659,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
  - (void) connectionStarted {
      Log(LOG_I, @"Connection started");
      dispatch_async(dispatch_get_main_queue(), ^{
-@@ -378,20 +629,33 @@
+@@ -378,20 +637,33 @@
          [self->_streamView showOnScreenControls];
          
          [self->_controllerSupport connectionEstablished];
@@ -2687,7 +2695,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
      unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
      unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
      
-@@ -561,12 +825,10 @@
+@@ -561,12 +833,10 @@
  - (void)connectionStatusUpdate:(int)status {
      Log(LOG_W, @"Connection status update: %d", status);
  
@@ -2703,7 +2711,7 @@ index a4c8f344868e24a47a798a9925ce887f8ef465e6..6a34715b8f96babfea94fc4fe0b911cc
          switch (status) {
              case CONN_STATUS_OKAY:
                  [self updateOverlayText:nil];
-@@ -628,7 +890,7 @@
+@@ -628,7 +898,7 @@
  - (void)didReceiveMemoryWarning
  {
      [super didReceiveMemoryWarning];
