@@ -37,6 +37,12 @@ jobs:
             -Imoonlight-ios/Limelight/Stream moonlight-build/Tests/stream-quality.m \
             -o "$RUNNER_TEMP/stream-quality-tests"
           "$RUNNER_TEMP/stream-quality-tests"
+      - name: Test iPad streaming viewport sizes
+        run: |
+          clang -std=c11 -Wall -Wextra -Werror -framework CoreGraphics \
+            -Imoonlight-ios/Limelight/Input moonlight-build/Tests/video-viewport.c \
+            -o "$RUNNER_TEMP/video-viewport-tests"
+          "$RUNNER_TEMP/video-viewport-tests"
       - name: Test video sample buffers
         run: |
           clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
