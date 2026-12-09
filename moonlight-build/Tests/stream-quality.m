@@ -8,14 +8,14 @@ static void expectQuality(StreamQuality quality, int width, int height, int fps,
 
 int main(void) {
     @autoreleasepool {
-        expectQuality(RecommendedStreamQuality(StreamQualityProfilePC, 2622, 1206, YES, NO), 1920, 1080, 60, 18000);
-        expectQuality(RecommendedStreamQuality(StreamQualityProfilePC, 0, 0, NO, NO), 1280, 720, 60, 10000);
-        expectQuality(RecommendedStreamQuality(StreamQualityProfileDevice, 1488, 2266, YES, NO), 2266, 1488, 60, 25000);
-        expectQuality(RecommendedStreamQuality(StreamQualityProfileDevice, 1206, 2622, YES, NO), 2622, 1206, 60, 25000);
-        expectQuality(RecommendedStreamQuality(StreamQualityProfileDevice, 2266, 1488, NO, NO), 1096, 720, 60, 10000);
-        expectQuality(RecommendedStreamQuality(StreamQualityProfileDevice, 2622, 1206, NO, NO), 1280, 588, 60, 10000);
-        expectQuality(RecommendedStreamQuality(StreamQualityProfileDevice, 2622, 1206, YES, YES), 1280, 588, 30, 6000);
-        expectQuality(RecommendedStreamQuality(StreamQualityProfileDevice, 0, 0, YES, NO), 1920, 1080, 60, 18000);
+        expectQuality(RecommendedStreamQuality(YES, NO), 1920, 1080, 60, 18000);
+        expectQuality(RecommendedStreamQuality(NO, NO), 1280, 720, 60, 10000);
+        expectQuality(RecommendedStreamQuality(YES, YES), 1280, 720, 30, 6000);
+        expectQuality(RecommendedStreamQuality(NO, YES), 1280, 720, 30, 6000);
+        assert(StreamQualityProfileFromPreference(0) == StreamQualityProfileAuto);
+        assert(StreamQualityProfileFromPreference(1) == StreamQualityProfileAuto);
+        assert(StreamQualityProfileFromPreference(2) == StreamQualityProfileManual);
+        assert(StreamQualityProfileFromPreference(3) == StreamQualityProfileAuto);
 
         assert(IsStreamQualityLAN(@"192.168.219.102", NO));
         assert(IsStreamQualityLAN(@"10.0.0.1", NO));
