@@ -328,11 +328,50 @@ index 9f500101a96d544c937436a8ea9c4537b607ffc8..6d6aeab42bcccf7f6b3ad9a8422f391e
  #endif
  
  @end
+diff --git a/Limelight/Input/SoftwareKeyboardText.h b/Limelight/Input/SoftwareKeyboardText.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8aa5061fbba5a2ac251ac597ef0c7be71bdea10
+--- /dev/null
++++ b/Limelight/Input/SoftwareKeyboardText.h
+@@ -0,0 +1,23 @@
++#import <Foundation/Foundation.h>
++#import <dispatch/dispatch.h>
++
++static inline BOOL SoftwareKeyboardShouldBufferHangul(NSString *text) {
++    if (text.length == 0 ||
++        [[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:[text characterAtIndex:text.length - 1]]) {
++        return NO;
++    }
++
++    static NSCharacterSet *hangul;
++    static dispatch_once_t onceToken;
++    dispatch_once(&onceToken, ^{
++        NSMutableCharacterSet *characters = [[NSMutableCharacterSet alloc] init];
++        [characters addCharactersInRange:NSMakeRange(0x1100, 0x100)]; // Jamo
++        [characters addCharactersInRange:NSMakeRange(0x3130, 0x60)];  // Compatibility Jamo
++        [characters addCharactersInRange:NSMakeRange(0xa960, 0x20)];  // Jamo Extended-A
++        [characters addCharactersInRange:NSMakeRange(0xac00, 11172)]; // Hangul syllables
++        [characters addCharactersInRange:NSMakeRange(0xd7b0, 0x50)];  // Jamo Extended-B
++        [characters addCharactersInRange:NSMakeRange(0xffa0, 0x3d)]; // Halfwidth Hangul
++        hangul = [characters copy];
++    });
++    return [text rangeOfCharacterFromSet:hangul].location != NSNotFound;
++}
 diff --git a/Limelight/Input/StreamView.m b/Limelight/Input/StreamView.m
-index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd14a95a220 100644
+index 7dedeb35edc2299a48ccd7d886c44871c68cc928..99e32f23392e734bae2b8ad9dbc2a6f057d32cb9 100644
 --- a/Limelight/Input/StreamView.m
 +++ b/Limelight/Input/StreamView.m
-@@ -21,8 +21,11 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+@@ -14,6 +14,9 @@
+ #import "RelativeTouchHandler.h"
+ #import "AbsoluteTouchHandler.h"
+ #import "KeyboardInputField.h"
++#if !TARGET_OS_TV
++#import "SoftwareKeyboardText.h"
++#endif
+ 
+ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+ 
+@@ -21,8 +24,13 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
      OnScreenControls* onScreenControls;
      
      KeyboardInputField* keyInputField;
@@ -341,17 +380,20 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
 +#if !TARGET_OS_TV
 +    WindowsHardwareKeyboard *hardwareKeyboard;
 +    NSMutableSet<UIButton *> *accessoryModifiers;
++    UILabel *softwareKeyboardDraft;
++    UIButton *softwareKeyboardSendButton;
 +    BOOL streamKeyboardActive;
 +#endif
      
      float streamAspectRatio;
      
-@@ -54,8 +57,24 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+@@ -54,8 +62,25 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
      
      TemporarySettings* settings = [[[DataManager alloc] init] getSettings];
      
 -    keysDown = [[NSMutableSet alloc] init];
      keyInputField = [[KeyboardInputField alloc] initWithFrame:CGRectZero];
++    keyInputField.text = @"0";
 +    keyInputField.delegate = self;
 +    [keyInputField addTarget:self action:@selector(onKeyboardPressed:) forControlEvents:UIControlEventEditingChanged];
 +#if !TARGET_OS_TV
@@ -372,7 +414,7 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
      [keyInputField setKeyboardType:UIKeyboardTypeDefault];
      [keyInputField setAutocorrectionType:UITextAutocorrectionTypeNo];
      [keyInputField setAutocapitalizationType:UITextAutocapitalizationTypeNone];
-@@ -351,102 +370,151 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+@@ -351,102 +376,167 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
          // is triggered.
          [touchHandler touchesBegan:touches withEvent:event];
          
@@ -474,9 +516,11 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
 -                [keysDown removeObject:@(keyCode)];
 -            }
 +
-+    keyInputField.text = @"0";
 +#if !TARGET_OS_TV
 +    keyInputField.inputAccessoryView = [self windowsKeyboardAccessory];
++    [self updateSoftwareKeyboardDraft];
++#else
++    keyInputField.text = @"0";
 +#endif
 +    [keyInputField becomeFirstResponder];
 +    [keyInputField.undoManager disableUndoRegistration];
@@ -514,7 +558,7 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
 +}
 +
 +- (UIView *)windowsKeyboardAccessory {
-+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, 46)];
++    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, 78)];
 +    bar.backgroundColor = UIColor.secondarySystemBackgroundColor;
 +    UIButton *escape = [self accessoryButton:@"Esc" usage:41];
 +    UIButton *done = [self accessoryButton:@"닫기" usage:0];
@@ -538,7 +582,21 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
 +    row.spacing = 4;
 +    row.translatesAutoresizingMaskIntoConstraints = NO;
 +    [scroll addSubview:row];
-+    UIStackView *container = [[UIStackView alloc] initWithArrangedSubviews:@[escape, scroll, done]];
++    UIStackView *shortcuts = [[UIStackView alloc] initWithArrangedSubviews:@[escape, scroll, done]];
++    softwareKeyboardDraft = [[UILabel alloc] init];
++    softwareKeyboardDraft.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
++    softwareKeyboardDraft.lineBreakMode = NSLineBreakByTruncatingHead;
++    [softwareKeyboardDraft setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
++                                                          forAxis:UILayoutConstraintAxisHorizontal];
++    softwareKeyboardSendButton = [UIButton buttonWithType:UIButtonTypeSystem];
++    [softwareKeyboardSendButton setTitle:@"전송" forState:UIControlStateNormal];
++    [softwareKeyboardSendButton.widthAnchor constraintEqualToConstant:52].active = YES;
++    [softwareKeyboardSendButton addTarget:self action:@selector(sendSoftwareKeyboardDraft)
++                         forControlEvents:UIControlEventTouchUpInside];
++    UIStackView *draft = [[UIStackView alloc] initWithArrangedSubviews:@[softwareKeyboardDraft, softwareKeyboardSendButton]];
++    [draft.heightAnchor constraintEqualToConstant:32].active = YES;
++    UIStackView *container = [[UIStackView alloc] initWithArrangedSubviews:@[draft, shortcuts]];
++    container.axis = UILayoutConstraintAxisVertical;
 +    container.translatesAutoresizingMaskIntoConstraints = NO;
 +    [bar addSubview:container];
 +    UILayoutGuide *safeArea = bar.safeAreaLayoutGuide;
@@ -581,17 +639,17 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
          }
 +        [hardwareKeyboard sendTouchKey:usage pressed:YES];
 +        [hardwareKeyboard sendTouchKey:usage pressed:NO];
-+    }
-+}
-+
+     }
+ }
+ 
 +- (void)releaseAccessoryKeys {
 +    for (UIButton *button in accessoryModifiers) {
 +        [hardwareKeyboard sendTouchKey:(uint32_t)button.tag pressed:NO];
 +        button.backgroundColor = UIColor.clearColor;
-     }
++    }
 +    [accessoryModifiers removeAllObjects];
- }
- 
++}
++
 +- (void)windowsAltTab:(UIKeyCommand *)command {
 +    [hardwareKeyboard altTabCommand];
 +}
@@ -608,7 +666,7 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
  - (BOOL)handleMouseButtonEvent:(int)buttonAction forTouches:(NSSet *)touches withEvent:(UIEvent *)event {
  #if !TARGET_OS_TV
      if (@available(iOS 13.4, *)) {
-@@ -547,41 +615,43 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+@@ -547,41 +637,43 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
      }
  }
  
@@ -680,13 +738,17 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
      }
  }
  
-@@ -772,59 +842,54 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+@@ -772,59 +864,99 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
  }
  
  - (BOOL)textFieldShouldReturn:(UITextField *)textField {
 -    // This method is called when the "Return" key is pressed.
 +#if !TARGET_OS_TV
 +    if (!streamKeyboardActive || keyInputField.hasPendingTextComposition) {
++        return NO;
++    }
++    if ([self softwareKeyboardPayload].length > 0) {
++        [self sendSoftwareKeyboardDraft];
 +        return NO;
 +    }
 +#endif
@@ -699,13 +761,35 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
  - (void)textFieldDidEndEditing:(UITextField *)textField {
 -    for (NSNumber* keyCode in keysDown) {
 -        LiSendKeyboardEvent([keyCode shortValue], KEY_ACTION_UP, 0);
--    }
--    [keysDown removeAllObjects];
 +#if !TARGET_OS_TV
 +    [self releaseAccessoryKeys];
 +    [hardwareKeyboard releaseKeys];
 +#endif
++}
++
++#if !TARGET_OS_TV
++- (NSString *)softwareKeyboardPayload {
++    NSString *input = keyInputField.text ?: @"";
++    return [input hasPrefix:@"0"] ? [input substringFromIndex:1] : input;
++}
++
++- (void)updateSoftwareKeyboardDraft {
++    NSString *draft = [self softwareKeyboardPayload];
++    softwareKeyboardDraft.text = draft;
++    softwareKeyboardSendButton.enabled = draft.length > 0;
++}
++
++- (void)sendSoftwareKeyboardDraft {
++    if (!streamKeyboardActive) {
++        return;
++    }
++    [keyInputField unmarkText];
++    if ([self softwareKeyboardPayload].length > 0) {
++        [self sendSoftwareKeyboardInput:keyInputField];
+     }
+-    [keysDown removeAllObjects];
  }
++#endif
  
  - (void)onKeyboardPressed:(UITextField *)textField {
 -    NSString* inputText = textField.text;
@@ -742,11 +826,29 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
 -    
 -    // Reset text field back to known state
 +#if !TARGET_OS_TV
-+    if (!streamKeyboardActive || keyInputField.hasPendingTextComposition) {
++    if (!streamKeyboardActive) {
++        return;
++    }
++    [self updateSoftwareKeyboardDraft];
++    // Some Korean keyboards replace the current syllable without marking it.
++    // Leave the draft in the field so iOS can replace it until a word ends.
++    if (keyInputField.hasPendingTextComposition ||
++        SoftwareKeyboardShouldBufferHangul([self softwareKeyboardPayload])) {
 +        return;
 +    }
 +#endif
++    [self sendSoftwareKeyboardInput:textField];
++}
++
++- (void)sendSoftwareKeyboardInput:(UITextField *)textField {
 +    NSString *input = textField.text ?: @"";
++    if ([input isEqualToString:@"0"]) {
++        return;
++    }
++#if !TARGET_OS_TV
++    softwareKeyboardDraft.text = @"";
++    softwareKeyboardSendButton.enabled = NO;
++#endif
      textField.text = @"0";
 -    
 -    // Move the insertion point back to the end of the text box
@@ -778,7 +880,7 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
  }
  
  - (void)specialCharPressed:(UIKeyCommand *)cmd {
-@@ -839,20 +904,19 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+@@ -839,20 +971,19 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
  }
  
  - (void)sendLowLevelEvent:(struct KeyEvent)event {
@@ -812,7 +914,7 @@ index 7dedeb35edc2299a48ccd7d886c44871c68cc928..7f27e717fa57c3e49dead7ac81a05bd1
  }
  
  - (BOOL)canBecomeFirstResponder {
-@@ -861,6 +925,11 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+@@ -861,6 +992,11 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
  
  - (NSArray<UIKeyCommand *> *)keyCommands
  {

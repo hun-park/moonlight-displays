@@ -25,6 +25,12 @@ jobs:
         run: |
           swiftc moonlight-ios/Limelight/Input/WindowsKeyboardState.swift moonlight-build/Tests/main.swift -o "$RUNNER_TEMP/keyboard-tests"
           "$RUNNER_TEMP/keyboard-tests"
+      - name: Test software keyboard text buffering
+        run: |
+          clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation \
+            -Imoonlight-ios/Limelight/Input moonlight-build/Tests/software-keyboard.m \
+            -o "$RUNNER_TEMP/software-keyboard-tests"
+          "$RUNNER_TEMP/software-keyboard-tests"
       - name: Test video sample buffers
         run: |
           clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
