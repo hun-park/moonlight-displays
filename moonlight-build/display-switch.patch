@@ -2794,3 +2794,19 @@ index e686ec1290fafb10c2acdfb6020ca1a0d88f9006..dfde631aea83f2cd8c70fa9899343b23
  				GCC_PRECOMPILE_PREFIX_HEADER = YES;
  				GCC_PREFIX_HEADER = "Limelight/Limelight-Prefix.pch";
  				HEADER_SEARCH_PATHS = (
+diff --git a/Limelight/ViewControllers/MainFrameViewController.m b/Limelight/ViewControllers/MainFrameViewController.m
+index 169bb13..a797bf5 100644
+--- a/Limelight/ViewControllers/MainFrameViewController.m
++++ b/Limelight/ViewControllers/MainFrameViewController.m
+@@ -486,6 +486,11 @@ static NSMutableSet* hostList;
+             }
+             [[self activeViewController] presentViewController:wolAlert animated:YES completion:nil];
+         }]];
++#if !TARGET_OS_TV
++        [longClickAlert addAction:[UIAlertAction actionWithTitle:@"공유기에서 깨우기" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
++            [Utils launchUrl:@"http://192.168.219.1/"];
++        }]];
++#endif
+     }
+     else if (host.pairState == PairStatePaired) {
+         [longClickAlert addAction:[UIAlertAction actionWithTitle:@"View All Apps" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
